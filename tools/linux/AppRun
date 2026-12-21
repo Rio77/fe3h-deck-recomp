@@ -5,7 +5,6 @@ PRODUCT=$(cat /sys/class/dmi/id/product_name 2>/dev/null || true)
 if [ "${FE3H_DECK_PROFILE:-1}" != 0 ]; then
     case "$PRODUCT" in Jupiter|Galileo)
         export FE3H_HANDHELD="${FE3H_HANDHELD:-0}"
-        export FE3H_MANAGED_HEAP="${FE3H_MANAGED_HEAP:-1}"
         export FE3H_NATIVE_HALF="${FE3H_NATIVE_HALF:-1}"
         export FE3H_SPARSE_LOCAL="${FE3H_SPARSE_LOCAL:-1}"
         export FE3H_TIMED_SYNC="${FE3H_TIMED_SYNC:-1}"
@@ -17,6 +16,9 @@ if [ "${FE3H_DECK_PROFILE:-1}" != 0 ]; then
         export FE3H_WARM_PROFILE="${FE3H_WARM_PROFILE:-1}"
     esac
 fi
+# Enable placed Vulkan guest heap on all Linux systems that support VK_EXT_map_memory_placed
+# (avoids costly AMD USERPTR/HMM walks on every submission; FE3H_MANAGED_HEAP=0 opts out).
+export FE3H_MANAGED_HEAP="${FE3H_MANAGED_HEAP:-1}"
 if [ "${FE3H_ALLOW_FOSSILIZE:-0}" != 1 ]; then
     export DISABLE_VK_LAYER_VALVE_steam_fossilize_1="${DISABLE_VK_LAYER_VALVE_steam_fossilize_1:-1}"
 fi

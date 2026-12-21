@@ -17,6 +17,13 @@ typedef struct {
 
 // Builds it (a few minutes). false: why says what went wrong (details in the log).
 bool gamebuild_run(const char *game_dir, const GameBuildOpts *opts, char *why, size_t why_size);
+// After a failed gamebuild_run: what the compiler's or linker's error looked like (its last line, in the log).
+typedef enum {
+    GAMEBUILD_FAIL_OTHER,
+    GAMEBUILD_FAIL_DISK_FULL,
+    GAMEBUILD_FAIL_COMPILER_CACHE,
+} GameBuildFailKind;
+GameBuildFailKind gamebuild_fail_kind(void);
 // The generator and the compiler are there (shipped builds; a source checkout with tools/venv and clang).
 bool gamebuild_available(void);
 

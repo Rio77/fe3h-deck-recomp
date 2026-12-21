@@ -285,8 +285,22 @@ static PlatProc start_compile(const Tools *t, const Unit *u) {
 }
 
 // ------------------------------------------------------------------ the build
+static GameBuildFailKind g_fail_kind;
+GameBuildFailKind gamebuild_fail_kind(void) { return g_fail_kind; }
+static bool gb_has(const char *s, const char *what) { return strstr(s, what) != NULL; }
+static void note_failure(const char *last) {
+    if (g_fail_kind != GAMEBUILD_FAIL_OTHER) return;
+    if (gb_has(last, "NoSpaceLeft") || gb_has(last, "No space left") || gb_has(last, "ENOSPC") || gb_has(last, "DiskQuota") ||
+        gb_has(last, "not enough space") || gb_has(last, "disk is full"))
+        g_fail_kind = GAMEBUILD_FAIL_DISK_FULL;
+    else if (gb_has(last, "checking cache failed") || gb_has(last, "global cache directory") ||
+             gb_has(last, "manifest_create") || gb_has(last, "cache directory"))
+        g_fail_kind = GAMEBUILD_FAIL_COMPILER_CACHE;
+}
+
 bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size_t why_size) {
     uint64_t t0 = plat_now_ns();
+    g_fail_kind = GAMEBUILD_FAIL_OTHER;
     static bool registered;
     if (!registered) registered = true, atexit(end_all);
     Tools t;
@@ -427,6 +441,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
                 char last[300];
                 log_tail(u->log, last, sizeof last);
                 LOG("[gamebuild] compiling %s failed: %s\n", u->src, last);
+                note_failure(last);
                 snprintf(why, why_size, "the game code didn't compile");
                 ok = false;
             }
@@ -506,6 +521,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
             char last[300];
             log_tail(log, last, sizeof last);
             LOG("[gamebuild] linking failed: %s\n", last);
+            note_failure(last);
             snprintf(why, why_size, "the game code didn't link");
             ok = false;
         }

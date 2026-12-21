@@ -96,6 +96,12 @@ static void pick_device(void) {
     g_vk.phys = pd[best];
     free(pd);
     vkGetPhysicalDeviceProperties(g_vk.phys, &g_vk.props);
+    {
+        VkPhysicalDeviceDriverProperties dp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+        VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &dp};
+        vkGetPhysicalDeviceProperties2(g_vk.phys, &p2);
+        g_vk.radv = dp.driverID == VK_DRIVER_ID_MESA_RADV;
+    }
     uint32_t nq = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(g_vk.phys, &nq, NULL);
     VkQueueFamilyProperties *qp = calloc(nq, sizeof *qp);
@@ -196,8 +202,9 @@ static void create_device(void) {
                    !(getenv("LARECOMP_VK_GPL") && !atoi(getenv("LARECOMP_VK_GPL")));
     bool dyn_vi_ext = has_ext(ep, ne, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME) &&
                       !(getenv("LARECOMP_NO_DYN_VI") && atoi(getenv("LARECOMP_NO_DYN_VI")) != 0);
-    bool placed_ext = getenv("FE3H_MANAGED_HEAP") && has_ext(ep, ne, VK_EXT_MAP_MEMORY_PLACED_EXTENSION_NAME) &&
+    bool placed_ext = vk_managed_heap_enabled() && has_ext(ep, ne, VK_EXT_MAP_MEMORY_PLACED_EXTENSION_NAME) &&
                       has_ext(ep, ne, VK_KHR_MAP_MEMORY_2_EXTENSION_NAME);
+    bool eds3_ext = has_ext(ep, ne, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
     VkPhysicalDeviceMapMemoryPlacedFeaturesEXT placed = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT};
     if (placed_ext) {
         VkPhysicalDeviceFeatures2 q = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &placed};
@@ -211,18 +218,24 @@ static void create_device(void) {
     g_fault_ext = fault;
     free(ep);
 
+    bool radv_color_write_mask = false;
     // features the backend relies on (all present on current desktop drivers)
+    VkPhysicalDeviceExtendedDynamicState3FeaturesEXT eds3_have = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
     VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT dyn_vi_have = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT};
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT,
+        .pNext = eds3_ext ? &eds3_have : NULL};
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gpl_have = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT,
-        .pNext = dyn_vi_ext ? &dyn_vi_have : NULL};
+        .pNext = dyn_vi_ext ? (void *)&dyn_vi_have : eds3_ext ? (void *)&eds3_have : NULL};
     VkPhysicalDeviceDepthBiasControlFeaturesEXT dbc_have = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_BIAS_CONTROL_FEATURES_EXT,
-        .pNext = gpl_ext ? (void *)&gpl_have : dyn_vi_ext ? (void *)&dyn_vi_have : NULL};
-    VkPhysicalDeviceFeatures2 have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-                                      .pNext = dbc_ext ? (void *)&dbc_have : gpl_ext ? (void *)&gpl_have : dyn_vi_ext ? (void *)&dyn_vi_have : NULL};
+        .pNext = gpl_ext ? (void *)&gpl_have : dyn_vi_ext ? (void *)&dyn_vi_have : eds3_ext ? (void *)&eds3_have : NULL};
+    VkPhysicalDeviceFeatures2 have = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+        .pNext = dbc_ext ? (void *)&dbc_have : gpl_ext ? (void *)&gpl_have : dyn_vi_ext ? (void *)&dyn_vi_have : eds3_ext ? (void *)&eds3_have : NULL};
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &have);
+    radv_color_write_mask = g_vk.radv && eds3_ext && eds3_have.extendedDynamicState3ColorWriteMask;
     VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT gpl_props = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_PROPERTIES_EXT};
     if (gpl_ext) {
@@ -308,7 +321,17 @@ static void create_device(void) {
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gpl_en = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT,
         .graphicsPipelineLibrary = VK_TRUE};
+    VkPhysicalDeviceExtendedDynamicState3FeaturesEXT color_write_mask = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT,
+        .extendedDynamicState3ColorWriteMask = VK_TRUE};
     if (g_vk.gpl) { gpl_en.pNext = f.pNext; f.pNext = &gpl_en; }
+    else if (radv_color_write_mask) {
+        // Mesa 26.3.1 RADV can use a fragment shader epilog for dynamic depth before its cache is initialized (#52).
+        // Enabling this feature initializes the cache when pipeline libraries are off.
+        ext[n_ext++] = VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME;
+        color_write_mask.pNext = f.pNext;
+        f.pNext = &color_write_mask;
+    }
     VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT dyn_vi_en = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT,
         .vertexInputDynamicState = VK_TRUE};
@@ -324,6 +347,7 @@ static void create_device(void) {
     b->dualSrcBlend = h->dualSrcBlend;
     b->fillModeNonSolid = h->fillModeNonSolid;
     b->samplerAnisotropy = h->samplerAnisotropy;
+    g_vk.sampler_anisotropy = h->samplerAnisotropy == VK_TRUE;
     b->textureCompressionBC = h->textureCompressionBC;
     b->shaderInt64 = h->shaderInt64;
     b->depthBiasClamp = h->depthBiasClamp;
@@ -703,6 +727,7 @@ void backend_represent(void) {
 static void backend_present_locked(NvnTexture *t);
 void vk_backend_lock(void);
 void vk_backend_unlock(void);
+bool vk_backend_stop(uint64_t timeout_ms);
 void backend_present(NvnTexture *t) {  // (one thread at a time in the backend: exec.c vk_backend_lock)
     extern void vk_async_drain(void);
     vk_async_drain();
@@ -756,7 +781,6 @@ static void backend_present_locked(NvnTexture *t) {
             }
         }
         widescreen_set_factor((float)shape);
-        renderer_set_scale((float)sx, (float)sy);
         VkCommandBuffer cb = vk_cmd();
         float pv[8] = {renderer_origin_lower_left() ? 1.0f : 0.0f, 0, 0, 0, crop[0], crop[1], crop[2], crop[3]};
         memcpy(g_shot_crop, crop, sizeof crop);
@@ -772,6 +796,8 @@ static void backend_present_locked(NvnTexture *t) {
         if (win_shot < 0) win_shot = getenv("LARECOMP_WINDOW_SHOT") ? atol(getenv("LARECOMP_WINDOW_SHOT")) : 0;
         bool shot = win_shot && (long)total_frames + 1 == win_shot;
         vk_frame_end(shot ? "build/window.png" : NULL);
+        // The completed frame and its UI transfers still use the existing guest backing (#29).
+        renderer_set_scale((float)sx, (float)sy);
         if (shot && getenv("LARECOMP_EXIT_AFTER_SHOT")) { fflush(stderr); _exit(0); }
     } else {
         renderer_submit_now();
@@ -782,8 +808,6 @@ static void backend_present_locked(NvnTexture *t) {
     total_frames++;
     vk_effect_trace_frame(total_frames);
     g_frame_counter++;
-    extern void vk_pace_frame(void);
-    vk_pace_frame();  // (exec.c: the game's 30 fps mode when frames don't fit 60)
     extern void input_frame(uint64_t frame);
     input_frame(total_frames);
     static long slow_ms = -1;
@@ -876,11 +900,17 @@ static void quick_exit_handler(void) {
     pipeline_cache_stop();
     static int trace = -1;
     if (trace < 0) trace = getenv("LARECOMP_VK_TRACE") != NULL;
-    if (trace) LOG("[vk] exit: waiting for the GPU\n");
     if (g_vk.dev) {
-        vkDeviceWaitIdle(g_vk.dev);
-        if (trace) LOG("[vk] exit: saving the pipeline cache\n");
-        vk_pipeline_cache_save();
+        extern void vk_async_drain(void);
+        vk_async_drain();
+        if (vk_backend_stop(2000)) {
+            if (trace) LOG("[vk] exit: waiting for the GPU\n");
+            vkDeviceWaitIdle(g_vk.dev);
+            if (trace) LOG("[vk] exit: saving the pipeline cache\n");
+            vk_pipeline_cache_save();
+        } else if (trace) {
+            LOG("[vk] exit: backend busy, skipping GPU wait and pipeline cache save\n");
+        }
     }
     if (trace) LOG("[vk] exit: terminating\n");
     fflush(stdout);
@@ -957,6 +987,7 @@ int ui_run(void) {
         if (rt_reboot_requested()) return rt_reboot_requested();  // (runtime/main.c tears the game down)
         SDL_Event e;
         while (SDL_WaitEventTimeout(&e, 16)) {
+            input_pad_poll();
             if (e.type == SDL_EVENT_QUIT) {
                 LOG("window closed\n");
                 // No guest thread may keep submitting Vulkan work while the exit
@@ -977,5 +1008,6 @@ int ui_run(void) {
         }
         { extern void input_mouse_sync(SDL_Window *w); input_mouse_sync(window); }
         menu_apply_window_requests(window);
+        input_pad_poll();
     }
 }

@@ -4,6 +4,7 @@
 
 #include "../hle.h"
 #include "../kernel.h"
+#include "../settings.h"
 
 static uint32_t vsync_r, vsync_w;
 static KEvent *vsync_event;
@@ -13,10 +14,12 @@ uint64_t g_native_window;
 
 static void *vsync_thread(void *arg) {
     (void)arg;
-    const uint64_t period = 16666667;
-    plat_thread_realtime(period);
+    plat_thread_realtime(16666667ull);
     uint64_t next = plat_now_ns();
     for (;;) {
+        int fps = g_settings.frame_rate;
+        uint64_t hz = (fps >= 60 && fps <= 120) ? (uint64_t)fps : 60ull;
+        uint64_t period = 1000000000ull / hz;
         next += period;
         plat_sleep_until_ns(next);
         uint64_t now = plat_now_ns();

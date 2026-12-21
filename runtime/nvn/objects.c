@@ -828,15 +828,36 @@ static void present_interval_wait(int game_interval) {
         forced = !e ? -2 : !strcmp(e, "game") ? -1 : atoi(e);
         if (forced != -2) LOG("[nvn] LARECOMP_PRESENT_INTERVAL=%s: overrides the Frame rate setting\n", e);
     }
-    int mode = forced != -2 ? forced : g_settings.frame_rate == 30 ? -1 : 0;
+    static uint64_t next;
+    static int logged_fps = -1;
+    if (forced == -2) {
+        int fps = g_settings.frame_rate;
+        if (fps != logged_fps) {
+            logged_fps = fps;
+            LOG("[nvn] frame rate: %d fps%s\n", fps, fps > 60 ? " (vi vsync + limiter unlock)" : fps == 60 ? " (vi vsync)" : " (present pacer)");
+        }
+        if (fps == 30 || fps == 40 || fps == 45) {
+            uint64_t period = 1000000000ull / (uint64_t)fps, now = plat_now_ns();
+            if (next > now) {
+                plat_sleep_until_ns(next);
+                uint64_t t = plat_now_ns();
+                g_blocked_ns += t - now;
+                now = t;
+            }
+            next = next && now < next + period ? next + period : now + period;
+            return;
+        }
+        next = 0;
+        return;  // 60 / 90 / 120 FPS: paced by vi.c vsync_thread
+    }
+    int mode = forced;
     static int logged = -3;
     if (mode != logged) {
         logged = mode;
         LOG("[nvn] frame rate: %s\n", mode < 0 ? "the game's present interval (30 fps)" : mode ? "fixed present interval" : "60 fps");
     }
     int n = mode < 0 ? game_interval : mode;
-    if (n < 2) return;
-    static uint64_t next;
+    if (n < 2) { next = 0; return; }
     uint64_t period = (uint64_t)n * 16666667ull, now = plat_now_ns();
     if (next > now) {
         plat_sleep_until_ns(next);

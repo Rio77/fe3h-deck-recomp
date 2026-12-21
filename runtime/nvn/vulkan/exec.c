@@ -147,61 +147,6 @@ static int vk_counter_mode(void) {
 // (measured: Link walks twice as far per frame there) - so a 60-mode frame that takes 20 ms plays in slow motion, while
 // the 30 mode plays at full speed. The game picks its mode from these counters (GPU time per frame), as on the Switch;
 // but our frames can be slow for reasons its GPU time doesn't show (command translation, a slower CPU). So each
-// presented frame's busy time is measured (present to present, minus the time the presenting thread was blocked in
-// kernel waits and sleeps: idle - the game waits for vsync through its own threads); when
-// frames don't fit 60 (12 of the last 60 over 16.2 ms), the counters report a frame of at least PACE_SLOW_NS: the game
-// takes its 30 fps mode, at full speed. Back to the real times after 2 s with headroom (busy under 13 ms on average,
-// at most 2 of the last 60 frames over). The game itself also tries 60 again now and then.
-// LARECOMP_PACE=0: off.
-#define PACE_SLOW_NS 20000000ull
-extern __thread uint64_t g_blocked_ns;  // kernel.c: this thread's time blocked in waits / sleeps
-static bool pace_slow;
-static uint64_t stat_pace_over;
-
-void vk_pace_frame(void) {
-    static int on = -1;
-    if (on < 0) { const char *e = getenv("LARECOMP_PACE"); on = e && atoi(e) != 0; }
-    static uint64_t last, last_wait;
-    static uint8_t over[60];
-    static int idx, nover, calm;
-    static double avg;  // busy ms, moving average (~20 frames)
-    uint64_t now = plat_now_ns(), w = g_blocked_ns;
-    uint64_t p = now - last, wt = w - last_wait;
-    bool first = !last;
-    last = now, last_wait = w;
-    if (first || p > 100000000ull) return;  // (loading, a hitch: not a pace)
-    double busy = (p > wt ? p - wt : 0) / 1e6;
-    avg = avg ? avg + (busy - avg) * 0.05 : busy;
-    static int log = -1;  // LARECOMP_LOG_PACE=1: each frame's period, vsync wait and busy time
-    if (log < 0) log = getenv("LARECOMP_LOG_PACE") != NULL;
-    if (log) LOG("[pace] period %.2f blocked %.2f busy %.2f ms\n", p / 1e6, wt / 1e6, busy);
-    int o = busy > 16.2;
-    stat_pace_over += o;
-    nover += o - over[idx];
-    over[idx] = (uint8_t)o;
-    idx = (idx + 1) % 60;
-    if (!on) return;  // (measured and counted all the same: LARECOMP_LOG_PACE, the stats)
-    if (!pace_slow && nover >= 12) {
-        pace_slow = true, calm = 0;
-        LOG("[pace] frames don't fit 60 fps (%d of the last 60 over 16.2 ms busy): the game's 30 fps mode\n", nover);
-    } else if (pace_slow) {
-        // headroom: busy well under a 60 fps frame on average, hardly a frame over (single spikes are normal play)
-        calm = avg < 13.0 && nover <= 2 ? calm + 1 : 0;
-        if (calm >= 120) {
-            pace_slow = false, nover = 0;
-            memset(over, 0, sizeof over);
-            LOG("[pace] 2 s with headroom: back to the game's own choice\n");
-        }
-    }
-}
-
-// a pair's end counter (the 16 bytes after its start) is at least PACE_SLOW_NS after it while pace_slow
-static uint64_t pace_end_counter(const uint64_t *start_entry, const uint64_t *entry, uint64_t value) {
-    if (!pace_slow || !start_entry || (const uint8_t *)entry - (const uint8_t *)start_entry != 16) return value;
-    uint64_t min = start_entry[1] + ns_to_gpu_ticks(PACE_SLOW_NS);
-    return value < min ? min : value;
-}
-
 static void cq_resolve(int i) {  // (cq_lock held) submission slot i is done: its counters get their GPU times
     CounterQ *q = &cq[i];
     if (!q->n) return;
@@ -216,7 +161,7 @@ static void cq_resolve(int i) {  // (cq_lock held) submission slot i is done: it
             uint64_t gpu = ns_to_gpu_ticks((uint64_t)((int64_t)((double)t[k] * per) + cq_offset));
             if (log) LOG("[counter] seq %llu #%u at %llx host %.3f gpu %.3f ms\n", (unsigned long long)q->seq, k,
                          (unsigned long long)(uintptr_t)q->out[k], q->out[k][1] * 625.0 / 384 / 1e6, gpu * 625.0 / 384 / 1e6);
-            q->out[k][1] = pace_end_counter(k ? q->out[k - 1] : NULL, q->out[k], gpu);
+            q->out[k][1] = gpu;
         }
         stat_counters_gpu += q->n;
     }
@@ -455,6 +400,8 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
 // presenting draws. Only GPU waits happen inside, never a wait on another guest thread.
 static pthread_mutex_t backend_mu;
 static pthread_once_t backend_mu_once = PTHREAD_ONCE_INIT;
+static _Atomic bool backend_stopping;
+static __thread int backend_lock_depth;
 static void backend_mu_init(void) {
     pthread_mutexattr_t a;
     pthread_mutexattr_init(&a);
@@ -464,9 +411,31 @@ static void backend_mu_init(void) {
 }
 void vk_backend_lock(void) {
     pthread_once(&backend_mu_once, backend_mu_init);
+    if (backend_lock_depth == 0) {
+        while (atomic_load_explicit(&backend_stopping, memory_order_acquire)) SDL_Delay(1);
+    }
     pthread_mutex_lock(&backend_mu);
+    backend_lock_depth++;
 }
-void vk_backend_unlock(void) { pthread_mutex_unlock(&backend_mu); }
+void vk_backend_unlock(void) {
+    backend_lock_depth--;
+    pthread_mutex_unlock(&backend_mu);
+}
+// Hold off new backend entries from other threads and wait up to timeout_ms for any in-flight backend call to finish.
+// Leaves backend_mu locked on success so no further submissions or presents race vkDeviceWaitIdle during exit.
+bool vk_backend_stop(uint64_t timeout_ms) {
+    pthread_once(&backend_mu_once, backend_mu_init);
+    atomic_store_explicit(&backend_stopping, true, memory_order_release);
+    uint64_t deadline = SDL_GetTicksNS() + timeout_ms * 1000000ull;
+    for (;;) {
+        if (pthread_mutex_trylock(&backend_mu) == 0) {
+            backend_lock_depth++;
+            return true;
+        }
+        if (SDL_GetTicksNS() >= deadline) return false;
+        SDL_Delay(1);
+    }
+}
 
 void renderer_submit_now(void) {
     vk_backend_lock();
@@ -1216,9 +1185,9 @@ const char *renderer_stats(void) {
             if (prof_end_line[l] > 20) { n = strlen(stats_text); snprintf(stats_text + n, sizeof stats_text - n, " %d:%u", l, prof_end_line[l]); }
         memset(prof_end_line, 0, sizeof prof_end_line);
         n = strlen(stats_text);
-        snprintf(stats_text + n, sizeof stats_text - n, " | views created %llu | counters gpu %llu | pace %s, %llu frames over", (unsigned long long)prof_views_created,
-                 (unsigned long long)stat_counters_gpu, pace_slow ? "30" : "60", (unsigned long long)stat_pace_over);
-        stat_counters_gpu = stat_pace_over = 0;
+        snprintf(stats_text + n, sizeof stats_text - n, " | views created %llu | counters gpu %llu", (unsigned long long)prof_views_created,
+                 (unsigned long long)stat_counters_gpu);
+        stat_counters_gpu = 0;
         {
             extern uint64_t prof_vc_hits, prof_vc_bypass, prof_vc_copied, prof_vc_queries, prof_vc_scan_pages, prof_vc_scan_ns;
             n = strlen(stats_text);
@@ -1804,6 +1773,22 @@ static uint64_t xlat_hash(const uint8_t *blob, size_t n, int stage, const Shader
     return h;
 }
 
+// A program's cache key: xlat_hash of the bytes the translator reads. A program with a BRX also reads its jump table
+// from the constants: keyed on those entries too (maxwell_brx_input), so it is cached and prewarmed like the others.
+static uint64_t xlat_key(const uint8_t *blob, size_t max_size, int stage, const ShaderKey *key) {
+    size_t n = maxwell_input_size(blob, max_size, stage);
+    if (n) return xlat_hash(blob, n, stage, key);
+    static int all = -1;
+    if (all < 0) all = getenv("LARECOMP_BRX_ALL_LABELS") && atoi(getenv("LARECOMP_BRX_ALL_LABELS"));
+    if (all) return 0;
+    uint64_t bh = 0;
+    n = maxwell_brx_input(blob, max_size, stage, &bh);
+    if (!n) return 0;
+    uint64_t h = xlat_hash(blob, n, stage, key) ^ 0x42525854424c4521ull;
+    for (int i = 0; i < 8; i++) { h ^= (bh >> (8 * i)) & 0xff; h *= 0x100000001B3ull; }
+    return h;
+}
+
 static ShaderInfo *xlat_load(uint64_t h) {
     char path[64];
     snprintf(path, sizeof path, "cache/xlat/%016llx.bin", (unsigned long long)h);
@@ -1846,8 +1831,7 @@ static void xlat_store(uint64_t h, const ShaderInfo *si) {
 static ShaderInfo *translate_cached(const uint8_t *blob, size_t max_size, int stage, const ShaderKey *key, uint64_t *hash) {
     static int off = -1;
     if (off < 0) off = getenv("LARECOMP_VK_NO_XLAT_CACHE") != NULL;
-    size_t n = off || maxwell_dbg_code ? 0 : maxwell_input_size(blob, max_size, stage);  // (debugging: not cached)
-    uint64_t h = n ? xlat_hash(blob, n, stage, key) : 0;
+    uint64_t h = off || maxwell_dbg_code ? 0 : xlat_key(blob, max_size, stage, key);  // (debugging: not cached)
     if (hash) *hash = h;
     ShaderInfo *si = h ? xlat_load(h) : NULL;
     if (si) { atomic_fetch_add(&xlat_hits, 1); return si; }
@@ -2797,14 +2781,13 @@ static Prog *warm_find(NvnProgram *np, const ShaderKey *vkey, const ShaderKey *f
     const uint8_t *vc = (const uint8_t *)(uintptr_t)np->stages[0].code_addr, *fc = (const uint8_t *)(uintptr_t)np->stages[1].code_addr;
     size_t vmax = np->stages[0].const_offset ? np->stages[0].const_offset : 0x10000;
     size_t fmax = np->stages[1].const_offset ? np->stages[1].const_offset : 0x10000;
-    size_t vn = maxwell_input_size(vc, vmax, STAGE_VERTEX);
-    if (!vn) return NULL;
-    uint64_t vxh = xlat_hash(vc, vn, STAGE_VERTEX, vkey);
+    uint64_t vxh = xlat_key(vc, vmax, STAGE_VERTEX, vkey);
+    if (!vxh) return NULL;
     ShaderKey fk = *fkey;
     if (!warm_vs_mask(vxh, &fk.vs_out_mask)) return NULL;
-    size_t fn = maxwell_input_size(fc, fmax, STAGE_FRAGMENT);
-    if (!fn) return NULL;
-    WarmProg *w = warm_prog_slot(vxh, xlat_hash(fc, fn, STAGE_FRAGMENT, &fk), false);
+    uint64_t fxh = xlat_key(fc, fmax, STAGE_FRAGMENT, &fk);
+    if (!fxh) return NULL;
+    WarmProg *w = warm_prog_slot(vxh, fxh, false);
     if (!w) return NULL;
     if (!atomic_load(&w->taken)) run_job(warm_build, w);  // (needed now: ahead of the rest of the prewarm)
     return w->p;
@@ -3378,8 +3361,21 @@ static bool gmem_managed;
 
 // Called on the main thread before any guest code runs, while the reserved heap is empty.
 // Ordinary Vulkan memory avoids the AMD USERPTR/HMM walk on every command submission.
+bool vk_managed_heap_enabled(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("FE3H_MANAGED_HEAP");
+#ifdef __linux__
+        on = !(e && !strcmp(e, "0"));
+#else
+        on = e && *e && strcmp(e, "0") != 0;
+#endif
+    }
+    return on != 0;
+}
+
 void vk_guest_heap_prepare(void) {
-    if (!getenv("FE3H_MANAGED_HEAP") || !g_vk.dev || gmem_managed) return;
+    if (!vk_managed_heap_enabled() || !g_vk.dev || gmem_managed) return;
     if (!g_vk.placed_heap) { LOG("[managed-heap] unavailable, using host import\n"); return; }
     if (gmem_buf) FATAL("managed heap must be installed before guest execution\n");
     PFN_vkMapMemory2KHR map2 = (PFN_vkMapMemory2KHR)vkGetDeviceProcAddr(g_vk.dev, "vkMapMemory2KHR");
@@ -3967,10 +3963,12 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
     uint32_t tic = h & 0xFFFFF, tsc = (uint32_t)(h >> 20) & 0xFFF;
     sc[0] = sc[1] = 1;
     wh[0] = wh[1] = 0;
+    bool mipmapped_tex = false;
     if (h && st.tpool && tic < (uint32_t)st.tpool->count) {
         NvnTexEntry *e = &((NvnTexEntry *)st.tpool->entries)[tic];
         NvnTexture *tex = e->tex;  // (once: another guest thread may empty the slot meanwhile, objects.c)
         if (tex) {
+            mipmapped_tex = tex->levels > 1;
             // Per-frame memo: ~2400 lookups per overworld frame recomputed the view (format / range math, cache
             // probe). The first lookup of a frame still runs vk_view (upload check); a view that may have been
             // destroyed (eviction, image re-created) bumps vk_view_gen. LARECOMP_VK_NO_TEX_MEMO=1 disables.
@@ -4003,7 +4001,7 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
     bool rep = false;  // (a repeating, linearly filtered sampler: the edge clamp, binding 18 .w)
     if (h && st.spool && tsc < (uint32_t)st.spool->count) {
         NvnSamplerDesc *d = &((NvnSamplerDesc *)st.spool->entries)[tsc];
-        smp = vk_sampler(d);
+        smp = vk_sampler_for(d, 0.0f, mipmapped_tex && stage == 1);
         for (int k = 0; k < 2; k++) rep |= d->wrap[k] == 1 || d->wrap[k] == 6 || d->wrap[k] > 7;  // (the repeat modes)
         rep = rep && d->mag_filter == 1;
     }
@@ -4234,7 +4232,7 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
 }
 
 // ================================================================== compute
-typedef struct CsProg { Prog p; ShaderInfo *si; VkPipeline pipe; uint32_t local[3]; struct CsProg *owned_next; } CsProg;
+typedef struct CsProg { Prog p; ShaderInfo *si; VkPipeline pipe; uint32_t local[3]; bool heavy; struct CsProg *owned_next; } CsProg;
 static CsProg *owned_compute;
 
 static void warm_cs_record(const CsProg *cp);
@@ -4332,6 +4330,17 @@ static void warm_cs_queue(WarmCs *w, bool low) {
     else run_job_at(warm_cs_build, w, low);
 }
 
+static bool big_cs_on(void) {
+    static int big = -1;
+    if (big < 0) {
+        const char *e = getenv("LARECOMP_VK_BIG_CS");
+        big = e && *e ? atoi(e) != 0 : 0;
+        if (!big) LOG("[compute] very large compute shaders (over 4000 instructions) are skipped%s\n",
+                      e && *e ? " (LARECOMP_VK_BIG_CS=0)" : " (LARECOMP_VK_BIG_CS=1 builds them)");
+    }
+    return big != 0;
+}
+
 static void warm_cs_start(void) {
     FILE *f = fopen(warm_path("warm_cs.bin"), "rb");
     if (!f) return;
@@ -4354,6 +4363,7 @@ static void warm_cs_start(void) {
         if (!w) break;
         w->r = r;
         w->cp = calloc(1, sizeof *w->cp);
+        w->cp->heavy = r.ninsts > 2000;
         w->cp->p.warm = true;
         w->cp->p.xh[0] = r.xh;
         w->cp->p.code[0] = r.xh;  // (for the slow build log)
@@ -4371,9 +4381,13 @@ static void warm_cs_start(void) {
     }
     pthread_mutex_unlock(&warm_lock);
     if (!nwarm_cs) return;
-    LOG("[shader] prewarm: building %d compute shaders from earlier sessions\n", nwarm_cs);
+    int nbig = 0;
+    for (int i = 0; i < WARM_CS; i++) nbig += warm_cs[i].cp && warm_cs[i].r.ninsts > 4000;
+    bool big = nbig && big_cs_on();
+    LOG("[shader] prewarm: building %d compute shaders from earlier sessions%s\n", nwarm_cs - (big ? 0 : nbig),
+        nbig && !big ? " (very large ones skipped)" : "");
     for (int i = 0; i < WARM_CS; i++)
-        if (warm_cs[i].cp) warm_cs_queue(&warm_cs[i], true);
+        if (warm_cs[i].cp && (big || warm_cs[i].r.ninsts <= 4000)) warm_cs_queue(&warm_cs[i], true);
 }
 
 // The compute program the game binds, if it was prebuilt (by its translation's hash and workgroup size)
@@ -4383,6 +4397,7 @@ static CsProg *warm_cs_find(uint64_t xh, const uint32_t local[3]) {
     WarmCs *w = warm_cs_slot(xh, local, false);
     pthread_mutex_unlock(&warm_lock);
     if (!w || !w->cp) return NULL;
+    if (w->r.ninsts > 4000 && !big_cs_on()) return NULL;  // (compute_program skips it)
     if (!atomic_load(&w->taken)) warm_cs_queue(w, false);  // (needed now: ahead of the rest of the prewarm)
     return w->cp;
 }
@@ -4449,8 +4464,7 @@ static void translate_and_build_compute(void *arg) {
         return;
     }
     save_glsl(cp->si->msl, cp->p.code[0], "cs");
-    static int big = -1;
-    if (big < 0) big = getenv("LARECOMP_VK_BIG_CS") != NULL;
+    bool big = big_cs_on();
     if (cp->si->num_insts > 4000 && !big) {
         static _Atomic int nlog;
         if (atomic_fetch_add(&nlog, 1) < 20)
@@ -4476,11 +4490,15 @@ static CsProg *compute_program(NvnProgram *np, uint32_t bufmask) {
     const uint8_t *blob = (const uint8_t *)(uintptr_t)ss->code_addr;
     size_t cmax = ss->const_offset ? ss->const_offset : 0x10000;
     size_t n = maxwell_input_size(blob, cmax, STAGE_COMPUTE);
+    size_t n_est = n;
+    if (!n_est) {
+        uint64_t bh = 0;
+        n_est = maxwell_brx_input(blob, cmax, STAGE_COMPUTE, &bh);
+    }
     // Every 32-byte Maxwell bundle holds 1 scheduling word + 3 instructions; for non-zero maxwell_input_size,
     // num_insts is at least (words / 4) * 3 - 2, so est_insts > 4002 guarantees num_insts > 4000 without running SCF.
-    uint32_t est_insts = (uint32_t)(n / 32) * 3;
-    static int big = -1;
-    if (big < 0) big = getenv("LARECOMP_VK_BIG_CS") != NULL;
+    uint32_t est_insts = (uint32_t)(n_est / 32) * 3;
+    bool big = big_cs_on();
     if (n && est_insts > 4002 && !big) {
         CsProg *cp = calloc(1, sizeof *cp);
         cp->owned_next = owned_compute;
@@ -4508,7 +4526,7 @@ static CsProg *compute_program(NvnProgram *np, uint32_t bufmask) {
     if (xlat_off < 0) xlat_off = getenv("LARECOMP_VK_NO_XLAT_CACHE") != NULL;
     maxwell_gmem_base = HEAP_BASE;
     maxwell_gmem_size = HEAP_MAX;
-    uint64_t xh = (!xlat_off && !maxwell_dbg_code && n) ? xlat_hash(blob, n, STAGE_COMPUTE, &k) : 0;
+    uint64_t xh = (!xlat_off && !maxwell_dbg_code) ? xlat_key(blob, cmax, STAGE_COMPUTE, &k) : 0;
     if (xh) {
         CsProg *w = warm_cs_find(xh, local);
         if (w) {
@@ -4539,9 +4557,17 @@ static CsProg *compute_program(NvnProgram *np, uint32_t bufmask) {
             g_cs_hash_cnt++;
         }
     }
-    if (est_insts > 2000) run_heavy_job(translate_and_build_compute, cp);
+    cp->heavy = est_insts > 2000;
+    if (cp->heavy) run_heavy_job(translate_and_build_compute, cp);
     else run_job(translate_and_build_compute, cp);
     return cp;
+}
+
+// Built, waiting a little for it as for other programs - except a large one (on the thread for large shaders, 10+ s
+// on AMD's driver): waiting for it only cost the frame ~50 ms before skipping anyway.
+static bool cs_ready(CsProg *cp) {
+    if (cp->heavy) return atomic_load(&cp->p.state) == 1;
+    return wait_built(&cp->p.state, &cp->p.waited_ns);
 }
 
 static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
@@ -4551,13 +4577,13 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     // the same compute shader again for every graphics combination)
     NvnProgram *csp = st.stage_prog[5] ? st.stage_prog[5] : st.program;
     CsProg *cp = compute_program(csp, 0);
-    if (!cp || !wait_built(&cp->p.state, &cp->p.waited_ns))
+    if (!cp || !cs_ready(cp))
         SKIP(SK_CS_PROG, "compute code %llx state %d\n", (unsigned long long)st.program->stages[5].code_addr, cp ? atomic_load(&cp->p.state) : -1);
     {
         uint32_t m = buffer_texture_mask(5, cp->si);
         if (m) {
             cp = compute_program(csp, m);
-            if (!cp || !wait_built(&cp->p.state, &cp->p.waited_ns)) SKIP(SK_CS_PROG, "buffer-texture compute variant building\n");
+            if (!cp || !cs_ready(cp)) SKIP(SK_CS_PROG, "buffer-texture compute variant building\n");
         }
     }
     {   // LARECOMP_SKIP_CS=<code address hex> (debug): skip that compute shader's dispatches, to see what it does
@@ -5598,7 +5624,7 @@ static VkPipeline present_pipeline(VkFormat fmt) {
         VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
         VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &b};
         VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &present_set_layout));
-        VkPushConstantRange r = {VK_SHADER_STAGE_VERTEX_BIT, 0, 32};
+        VkPushConstantRange r = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48};
         VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
                                          .pSetLayouts = &present_set_layout, .pushConstantRangeCount = 1, .pPushConstantRanges = &r};
         VK_CHECK(vkCreatePipelineLayout(g_vk.dev, &ci, NULL, &present_layout));
@@ -5636,13 +5662,21 @@ static VkPipeline present_pipeline(VkFormat fmt) {
 }
 
 // Scanout shows the bytes the game wrote: sRGB images are read through a UNORM view (no decode), like metal.m.
+static VkFormat raw_color_format(VkFormat f) {
+    return f == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_R8G8B8A8_UNORM
+         : f == VK_FORMAT_B8G8R8A8_SRGB ? VK_FORMAT_B8G8R8A8_UNORM : f;
+}
+
+VkImageView vk_raw_color_view(TexBackend *b) {
+    static const VkComponentMapping id = {0};
+    return vk_image_view(b, VK_IMAGE_VIEW_TYPE_2D, raw_color_format(b->format), 0, 1, 0, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
+}
+
 static VkImageView raw_view(TexBackend *b) {
-    VkFormat f = b->format == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_R8G8B8A8_UNORM
-               : b->format == VK_FORMAT_B8G8R8A8_SRGB ? VK_FORMAT_B8G8R8A8_UNORM : b->format;
     static const VkComponentMapping id = {0};
     extern uint32_t g_save_layer;
     uint32_t ly = g_save_layer < b->layers ? g_save_layer : 0;
-    return vk_image_view(b, VK_IMAGE_VIEW_TYPE_2D, f, 0, 1, ly, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
+    return vk_image_view(b, VK_IMAGE_VIEW_TYPE_2D, raw_color_format(b->format), 0, 1, ly, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
 }
 uint32_t g_save_layer;  // (frame capture) the array layer renderer_save_texture_tex saves
 
@@ -5758,10 +5792,10 @@ static VkImageView smaa_lut(int i) {
 // One post pass (outside the window image's rendering): srcs (bindings 0..n-1) -> dst, fragment shader `fs`.
 // clear: start from zero (SMAA's edge pass only writes edge pixels; its weights / output read them).
 static void post_pass(VkCommandBuffer cb, const char *fs, const VkImageView *srcs, int n, TexBackend *dst, const float pc[8],
-                      bool clear) {
+                      bool clear, bool linear) {
     VkPipeline pipe = post_pipeline(fs);  // (before the rendering begins: created inside it, the NVIDIA driver crashed)
     vk_full_barrier(cb);
-    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = post_view(dst),
+    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = vk_raw_color_view(dst),
                                     .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
                                     .loadOp = clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
                                     .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
@@ -5772,7 +5806,7 @@ static void post_pass(VkCommandBuffer cb, const char *fs, const VkImageView *src
     VkDescriptorImageInfo ii[3];
     VkWriteDescriptorSet w[3];
     for (int i = 0; i < n; i++) {
-        ii[i] = (VkDescriptorImageInfo){vk_default_sampler(true), srcs[i], VK_IMAGE_LAYOUT_GENERAL};
+        ii[i] = (VkDescriptorImageInfo){vk_default_sampler(linear), srcs[i], VK_IMAGE_LAYOUT_GENERAL};
         w[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = (uint32_t)i,
                                       .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                       .pImageInfo = &ii[i]};
@@ -5789,72 +5823,122 @@ static void post_pass(VkCommandBuffer cb, const char *fs, const VkImageView *src
     vkCmdEndRendering(cb);
 }
 
-// The view the present samples: the game image, or its anti-aliased / upscaled version. ow x oh: the whole image's
-// size in the window (its crop is drawn into the viewport). Runs outside the swapchain render pass.
-static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, double ow_d, double oh_d, bool *downsampled) {
-    VkImageView v = raw_view(b);
-    bool smaa = g_settings.antialias == AA_SMAA;
-    uint32_t ow = (uint32_t)lround(ow_d), oh = (uint32_t)lround(oh_d);
-    if (ow > 16384) ow = 16384;
-    if (oh > 16384) oh = 16384;
-    bool up = ow > b->width + 1 || oh > b->height + 1;
-    *downsampled = !up && (ow + 1 < b->width || oh + 1 < b->height);
-    bool fsr = up && g_settings.upscaler == UPSCALE_FSR1;  // (an upscale only)
-    if (!smaa && !fsr) {
-        vk_full_barrier(cb);
-        return v;
-    }
+static float post_sharpness(void) {
+    static const float stops[4] = {-1.0f, 0.7f, 0.2f, 0.0f};  // off, low, AMD default (0.2 stops), high
+    return g_settings.sharpness >= 0 && g_settings.sharpness < 4 ? stops[g_settings.sharpness] : 0.2f;
+}
+
+static void post_rcas(VkCommandBuffer cb, VkImageView source, TexBackend *dst, float stops) {
+    float pr[8] = {exp2f(-stops), 0, 0, 0, (float)dst->width, (float)dst->height};
+    VkImageView in[] = {source};
+    post_pass(cb, "rcas.frag", in, 1, dst, pr, false, true);
+}
+
+// Runs outside the guest or swapchain pass.
+static TexBackend *post_spatial(VkCommandBuffer cb, TexBackend *b, uint32_t ow, uint32_t oh,
+                                bool smaa, bool fsr, bool down, bool sharpen, float st) {
+    VkImageView v = vk_raw_color_view(b);
+    TexBackend *result = b;
     if (smaa) {  // SMAA 1x: luma edges -> blending weights -> neighbourhood blending
         float w = (float)b->width, h = (float)b->height;
         float m[8] = {1.0f / w, 1.0f / h, w, h};
         TexBackend *edges = post_image(0, b->width, b->height), *weights = post_image(1, b->width, b->height);
         TexBackend *out = post_image(2, b->width, b->height);
         VkImageView in[3] = {v};
-        post_pass(cb, "smaa_edge.frag", in, 1, edges, m, true);
+        post_pass(cb, "smaa_edge.frag", in, 1, edges, m, true, true);
         VkImageView wi[3] = {post_view(edges), smaa_lut(0), smaa_lut(1)};
-        post_pass(cb, "smaa_weight.frag", wi, 3, weights, m, true);
+        post_pass(cb, "smaa_weight.frag", wi, 3, weights, m, true, true);
         VkImageView bi[3] = {v, post_view(weights)};
-        post_pass(cb, "smaa_blend.frag", bi, 2, out, m, false);
+        post_pass(cb, "smaa_blend.frag", bi, 2, out, m, false, true);
+        result = out;
         v = post_view(out);
     }
     if (fsr) {
         float iw = (float)b->width, ih = (float)b->height;
-        TexBackend *e = post_image(3, ow, oh), *r = post_image(4, ow, oh);
+        TexBackend *e = post_image(3, ow, oh);
         float pe[8] = {iw / ow, ih / oh, 0.5f * iw / ow - 0.5f, 0.5f * ih / oh - 0.5f, iw, ih};
         VkImageView ei[3] = {v};
-        post_pass(cb, "easu.frag", ei, 1, e, pe, false);
-        float pr[8] = {exp2f(-0.2f), 0, 0, 0, (float)ow, (float)oh};  // (sharpness 0.2 stops: AMD's default)
-        VkImageView ri_[3] = {post_view(e)};
-        post_pass(cb, "rcas.frag", ri_, 1, r, pr, false);
-        v = post_view(r);
+        post_pass(cb, "easu.frag", ei, 1, e, pe, false, true);
+        result = e;
+        v = post_view(e);
+    } else if (down) {
+        TexBackend *e = post_image(3, ow, oh);
+        float pr[8] = {0, 0, 0, 0, (float)ow, (float)oh};
+        VkImageView ei[3] = {v};
+        post_pass(cb, "ui_scene_seed.frag", ei, 1, e, pr, false, true);
+        result = e;
+        v = post_view(e);
+    }
+    if (sharpen) {
+        uint32_t sw = (fsr || down) ? ow : b->width, sh = (fsr || down) ? oh : b->height;
+        TexBackend *r = post_image(4, sw, sh);
+        post_rcas(cb, v, r, st);
+        result = r;
     }
     vk_full_barrier(cb);
     {
         static uint32_t piw, pih, pow_, poh;
-        static int psm = -1, pfs = -1;
-        if (b->width != piw || b->height != pih || ow != pow_ || oh != poh || smaa != psm || fsr != pfs)
-            LOG("[post] %ux%u%s%s -> %ux%u\n", b->width, b->height, smaa ? " smaa" : "", fsr ? " fsr1" : "", ow, oh);
-        piw = b->width; pih = b->height; pow_ = ow; poh = oh; psm = smaa; pfs = fsr;
+        static int psm = -1, pfs = -1, psh = -1;
+        if (b->width != piw || b->height != pih || ow != pow_ || oh != poh || smaa != psm || fsr != pfs || (int)sharpen != psh)
+            LOG("[post] %ux%u%s%s%s -> %ux%u\n", b->width, b->height, smaa ? " smaa" : "", fsr ? " fsr1" : down ? " down" : "",
+                sharpen ? " rcas" : "", ow, oh);
+        piw = b->width; pih = b->height; pow_ = ow; poh = oh; psm = smaa; pfs = fsr; psh = (int)sharpen;
     }
-    return v;
+    return result;
 }
 
-// Prepares the source view (SMAA / FSR 1) BEFORE the swapchain render pass opens.
+// The view the present samples: the game image, or its anti-aliased / upscaled / sharpened version.
+// Runs outside the swapchain render pass.
+static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, uint32_t ow, uint32_t oh, bool up, bool down) {
+    VkImageView v = vk_raw_color_view(b);
+    bool smaa = g_settings.antialias == AA_SMAA;
+    float st = post_sharpness();
+    bool fsr = up && g_settings.upscaler == UPSCALE_FSR1 && g_settings.fsr1_mode != FSR1_OFF;
+    bool sharpen = st >= 0 && (fsr || down || (!up && g_settings.sharpness != SHARP_DEFAULT));
+    if (!smaa && !fsr && !down && !sharpen) {
+        vk_full_barrier(cb);
+        return v;
+    }
+    TexBackend *result = post_spatial(cb, b, ow, oh, smaa, fsr, down, sharpen, st);
+    return post_view(result);
+}
+
+static struct {
+    TexBackend *b;
+    double x, y, w_fit, h_fit;
+    bool nearest;
+} g_pres;
+
+// Prepares the source view (SMAA / FSR 1 / RCAS Sharpening) BEFORE the swapchain render pass opens.
 VkImageView vk_present_prepare(VkCommandBuffer cb, TexBackend *b, float vx, float vy, float vw, float vh,
                                float pv[8], bool *downsampled) {
-    (void)vx; (void)vy;
     *downsampled = false;
+    g_pres.b = NULL;
     if (!b || !b->image || (b->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT)) return VK_NULL_HANDLE;
-    double ow = pv[6] > 0 ? vw / pv[6] : vw, oh = pv[7] > 0 ? vh / pv[7] : vh;
-    return post_process(cb, b, ow, oh, downsampled);
+    uint32_t ow = (uint32_t)lround(pv[6] > 0 ? vw / pv[6] : vw);
+    uint32_t oh = (uint32_t)lround(pv[7] > 0 ? vh / pv[7] : vh);
+    if (ow > 16384) ow = 16384;
+    if (oh > 16384) oh = 16384;
+    bool up = ow > b->width + 1 || oh > b->height + 1;
+    bool down = !up && (ow + 1 < b->width || oh + 1 < b->height);
+    *downsampled = down;
+    // Fit the original game image once, then reuse that exact viewport when blitting.
+    double x = vx, y = vy, w_fit = vw, h_fit = vh;
+    bool nearest = !down && output_integer_viewport(b->width, b->height, pv + 4, &x, &y, &w_fit, &h_fit);
+    g_pres.b = b; g_pres.x = x; g_pres.y = y; g_pres.w_fit = w_fit; g_pres.h_fit = h_fit; g_pres.nearest = nearest;
+    return post_process(cb, b, ow, oh, up, down);
 }
 
-// Inside the window image's rendering (device.c vk_frame_start_render): blits `src` into (vx, vy, vw, vh).
+// Inside the window image's rendering (device.c vk_frame_start_render): blits `src` using the prepared viewport.
 void vk_present_blit(VkCommandBuffer cb, TexBackend *b, VkImageView src, float vx, float vy, float vw, float vh,
                      float pv[8], bool downsampled) {
+    (void)downsampled;
     if (!b || !b->image || !src || (b->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT)) return;
-    double x = vx, y = vy, w_fit = vw, h_fit = vh;
-    bool nearest = !downsampled && output_integer_viewport(b->width, b->height, pv + 4, &x, &y, &w_fit, &h_fit);
+    double x = g_pres.b == b ? g_pres.x : vx;
+    double y = g_pres.b == b ? g_pres.y : vy;
+    double w_fit = g_pres.b == b ? g_pres.w_fit : vw;
+    double h_fit = g_pres.b == b ? g_pres.h_fit : vh;
+    bool nearest = g_pres.b == b && g_pres.nearest;
     VkPipeline p = present_pipeline(g_vk.sc_format);
     VkDescriptorSet ds = vk_alloc_set(present_set_layout);
     VkDescriptorImageInfo ii = {vk_default_sampler(!nearest), src, VK_IMAGE_LAYOUT_GENERAL};
@@ -5865,7 +5949,10 @@ void vk_present_blit(VkCommandBuffer cb, TexBackend *b, VkImageView src, float v
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, present_layout, 0, 1, &ds, 0, NULL);
     VkViewport vp = {(float)x, (float)y, (float)w_fit, (float)h_fit, 0, 1};
     vkCmdSetViewport(cb, 0, 1, &vp);
-    vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 32, pv);
+    float pvf[12];
+    memcpy(pvf, pv, 32);
+    settings_color_params(&pvf[8]);
+    vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48, pvf);
     vkCmdDraw(cb, 3, 1, 0, 0);
     VkViewport full = {0, 0, (float)g_vk.sc_extent.width, (float)g_vk.sc_extent.height, 0, 1};
     vkCmdSetViewport(cb, 0, 1, &full);
@@ -5965,8 +6052,9 @@ void renderer_save_texture_tex(TexBackend *b, const char *path) {
     VkRect2D sc = {{0, 0}, {w, h}};
     vkCmdSetViewport(cb, 0, 1, &vp);
     vkCmdSetScissor(cb, 0, 1, &sc);
-    float pv[8] = {renderer_origin_lower_left() && !strstr(path, "window") ? 1.0f : 0.0f, 0, 0, 0, crop[0], crop[1], crop[2], crop[3]};
-    vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 32, pv);
+    float pv[12] = {renderer_origin_lower_left() && !strstr(path, "window") ? 1.0f : 0.0f, 0, 0, 0,
+                    crop[0], crop[1], crop[2], crop[3], 1.0f, 1.0f, 1.0f, 0.0f};
+    vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48, pv);
     vkCmdDraw(cb, 3, 1, 0, 0);
     vkCmdEndRendering(cb);
     vk_full_barrier(cb);
@@ -6168,9 +6256,6 @@ static void exec_list(uint64_t handle, int depth) {
             if (!out) break;
             out[0] = 0;
             out[1] = mode == 1 ? frame_ts : mode == 3 ? SDL_GetTicksNS() : ns_to_gpu_ticks(plat_now_ns());  // (3 legacy: ns, the old bug)
-            static uint64_t *prev_out;  // (frame pacing: the pair's start)
-            if (mode == 0 || mode == 2) out[1] = pace_end_counter(prev_out, out, out[1]);
-            prev_out = out;
             {   // (test) LARECOMP_TEST_COUNTER_DELAY_MS=<ms>: stall the host after a frame's first counter - a slow CPU
                 static double delay = -1;
                 static uint64_t delayed_frame = ~0ull;

@@ -187,6 +187,20 @@ int main(int argc, char **argv) {
         else if (argv[i][0] != '-') root = arg_root;
     }
     rt_paths_init();  // the data root becomes the working directory (runtime/paths.h)
+    {
+        extern const char *launcher_version(void);
+        const char *wine = plat_wine_version();
+#ifdef _WIN32
+        LOG("[version] " RT_APP_NAME " %s (Windows%s%s)\n", launcher_version(), wine ? ", under Wine / Proton: Wine " : "",
+            wine ? wine : "");
+#elif defined(__APPLE__)
+        LOG("[version] " RT_APP_NAME " %s (macOS)\n", launcher_version());
+        (void)wine;
+#else
+        LOG("[version] " RT_APP_NAME " %s (Linux)\n", launcher_version());
+        (void)wine;
+#endif
+    }
     if (verify_only) {
         char why[1024] = {0};
         bool ok = gamelib_load(root, why, sizeof why);
@@ -206,11 +220,14 @@ int main(int argc, char **argv) {
             launcher_run(root);
         }
 #ifdef __linux__
-        if (getenv("FE3H_MANAGED_HEAP")) {
-            extern void ui_window_init(void);
-            extern void vk_guest_heap_prepare(void);
-            ui_window_init();
-            vk_guest_heap_prepare();
+        {
+            extern bool vk_managed_heap_enabled(void);
+            if (vk_managed_heap_enabled()) {
+                extern void ui_window_init(void);
+                extern void vk_guest_heap_prepare(void);
+                ui_window_init();
+                vk_guest_heap_prepare();
+            }
         }
 #endif
         boot(root);

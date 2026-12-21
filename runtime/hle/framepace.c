@@ -51,6 +51,7 @@ uint32_t rt_frame_steps(uint32_t interval) {
 // sleeps until just before the deadline instead (counted as blocked); the loop's own last checks stay as they were.
 // Every other YieldThread caller gets the guest's own. LARECOMP_LIMITER_SPIN=1: the game's spin, as before.
 #include "../platform.h"
+#include "../settings.h"
 
 #define LIMITER_YIELD_LR 0x70005be4c4ull  // return address of the limiter loop's YieldThread call
 #define SDK_YIELD_THREAD 0x700431bb30ull  // the guest's nn::os::YieldThread
@@ -63,8 +64,12 @@ uint64_t g_limiter_sleep_ns;              // (stats) time the limiter slept
 static bool guest_ptr_ok(uint64_t p) { return p >= 0x7000000000ull && p < 0x7800000000ull && !(p & 7); }
 
 HLE_FUNC("_ZN2nn2os11YieldThreadEv", os_yield_thread) {
-    static int spin = -1;
+    static int spin = -1, unlock = -1;
     if (spin < 0) spin = ENV("LARECOMP_LIMITER_SPIN") && atoi(ENV("LARECOMP_LIMITER_SPIN"));
+    if (unlock < 0) {
+        const char *u = ENV("FE3H_LIMITER_UNLOCK");
+        unlock = !u || atoi(u) != 0;
+    }
     static uint64_t margin_ns;
     if (!margin_ns) {
         const char *m = ENV("FE3H_LIMITER_MARGIN_US");
@@ -73,17 +78,24 @@ HLE_FUNC("_ZN2nn2os11YieldThreadEv", os_yield_thread) {
         if (us > 3000) us = 3000;
         margin_ns = us * 1000;
     }
-    if (c->x[30] == LIMITER_YIELD_LR && !spin && guest_ptr_ok(c->x[19]) && guest_ptr_ok(c->x[22])) {
-        uint64_t last = *(volatile uint64_t *)(uintptr_t)c->x[19], freq = *(volatile uint64_t *)(uintptr_t)c->x[22];
-        uint64_t target = c->x[23];  // 100 ns units
-        if (freq && target && target < 10000000ull) {  // (under a second: a sane frame time)
-            uint64_t deadline = last + (uint64_t)(((unsigned __int128)target * freq + 9999999u) / 10000000u);
-            uint64_t now = rt_ticks();
-            if (deadline > now) {
+    if (c->x[30] == LIMITER_YIELD_LR) {
+        int fps = g_settings.frame_rate;
+        if (unlock && fps > 60 && fps <= 120) {
+            uint64_t custom_target = 10000000ull / (uint64_t)fps;  // 90 -> 111111, 120 -> 83333 (100 ns units)
+            if (c->x[23] > custom_target && c->x[23] <= 500000ull) c->x[23] = custom_target;
+        }
+        if (!spin && guest_ptr_ok(c->x[19]) && guest_ptr_ok(c->x[22])) {
+            uint64_t last = *(volatile uint64_t *)(uintptr_t)c->x[19], freq = *(volatile uint64_t *)(uintptr_t)c->x[22];
+            uint64_t target = c->x[23];  // 100 ns units
+            if (freq && target && target < 10000000ull) {  // (under a second: a sane frame time)
+                uint64_t deadline = last + (uint64_t)(((unsigned __int128)target * freq + 9999999u) / 10000000u);
+                uint64_t now = rt_ticks();
+                if (deadline <= now) return;
+                uint64_t eff_margin = (fps > 60 && margin_ns > 1500000ull) ? 1500000ull : margin_ns;
                 uint64_t wait_ns = (uint64_t)((unsigned __int128)(deadline - now) * 1000000000u / freq);
-                if (wait_ns > margin_ns) {
+                if (wait_ns > eff_margin) {
                     uint64_t t0 = plat_now_ns();
-                    plat_sleep_until_ns(t0 + wait_ns - margin_ns);
+                    plat_sleep_until_ns(t0 + wait_ns - eff_margin);
                     uint64_t slept = plat_now_ns() - t0;
                     g_blocked_ns += slept;
                     g_limiter_sleep_ns += slept;

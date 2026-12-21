@@ -21,6 +21,7 @@
 #include "effect_content.h"
 
 void vk_device_fault_report(void);
+bool vk_managed_heap_enabled(void);
 void vk_guest_heap_prepare(void);
 void vk_guest_heap_release(void);
 #define VK_CHECK(x) do { VkResult r_ = (x); if (r_ != VK_SUCCESS) { if (r_ == VK_ERROR_DEVICE_LOST) vk_device_fault_report(); \
@@ -37,7 +38,7 @@ typedef struct {
     VkPipelineCache pcache;
     VkSemaphore timeline;      // value = last completed submission number
     VkCommandPool pool;        // render thread only
-    bool custom_border, divisor, host_import, placed_heap;
+    bool custom_border, divisor, host_import, placed_heap, radv, sampler_anisotropy;
     // VK_EXT_depth_bias_control: depth bias in 24-bit units on the float depth that stands in for DEPTH24 (exec.c)
     bool bias_unorm, bias_exact;
     bool storage_images;  // shaderStorageImageWriteWithoutFormat: compute shaders can store to images (SUST)
@@ -120,6 +121,7 @@ VkImageView vk_image_view(TexBackend *b, VkImageViewType type, VkFormat fmt, uin
                           uint32_t nly, VkComponentMapping sw, VkImageAspectFlags aspect);
 VkImageView vk_dummy_view(int textype);
 VkSampler vk_sampler(NvnSamplerDesc *d);
+VkSampler vk_sampler_for(NvnSamplerDesc *d, float extra_bias, bool allow_af_override);
 VkSampler vk_default_sampler(bool linear);
 void vk_image_init_layout(VkCommandBuffer cb, VkImage img, VkImageAspectFlags aspect);
 // Destruction once every submission that may use the object has completed.

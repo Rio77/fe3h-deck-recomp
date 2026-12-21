@@ -37,17 +37,16 @@ static void dyn_update(double now, double gpu_ms) {
     g_dyn_n = g_dyn_gpu_n = 0;
     if (now < g_dyn_cool_until) return;
     double prev = g_dyn;
-    bool slow = g_settings.frame_rate == 30
-        ? (avg_dt > 34.8 || (avg_gpu >= 0 && avg_gpu > 29.0))
-        : (avg_dt > 17.4 || (avg_gpu >= 0 && avg_gpu > 14.5));
+    double target = 1000.0 / (g_settings.frame_rate > 0 ? g_settings.frame_rate : 60);
+    bool slow = avg_dt > target * 1.045 || (avg_gpu >= 0 && avg_gpu > target * 0.87);
     if (slow) {
-        g_dyn = fmax(0.5, g_dyn - (avg_dt > (g_settings.frame_rate == 30 ? 44.0 : 22.0) ? 0.1 : 0.05));
+        g_dyn = fmax(0.5, g_dyn - (avg_dt > target * 1.32 ? 0.1 : 0.05));
         g_dyn_good = 0;
         if (now - g_dyn_last_raise < 3.0) g_dyn_probe_wait = fmin(g_dyn_probe_wait * 2, 60.0);  // raised too eagerly
     } else if (g_dyn < 1.0) {
         g_dyn_good++;
         // with GPU timing: raise when there is clear headroom; without (Vulkan): probe upwards now and then
-        double gpu_room = g_settings.frame_rate == 30 ? 21.0 : 10.5;
+        double gpu_room = target * 0.63;
         bool room = avg_gpu >= 0 ? avg_gpu < gpu_room && g_dyn_good >= 4 : now >= g_dyn_probe_at && g_dyn_good >= 2 * (int)g_dyn_probe_wait;
         if (room) { g_dyn = fmin(1.0, g_dyn + 0.05); g_dyn_good = 0; g_dyn_last_raise = now; g_dyn_probe_at = now + g_dyn_probe_wait; }
     }
@@ -97,6 +96,8 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
     double h;
     int mode = g_settings.res_mode;
     if (forced > 0) h = forced;
+    else if (g_settings.upscaler == UPSCALE_FSR1 && g_settings.fsr1_mode > FSR1_OFF && g_settings.fsr1_mode < FSR1_N)
+        h = (reshape ? dh / 1080.0 : fit) * fsr1_mode_scale(g_settings.fsr1_mode);
     else if (mode == RES_900) h = 900.0 / 1080.0;
     else if (mode >= 1 && mode <= 8) h = mode;
     else {

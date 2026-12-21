@@ -35,14 +35,22 @@ Settings g_settings = {
     .mouse_cam = MOUSE_CAM_HOLD,
     .mouse_sens = 1.0f,
     .movie_audio = true,
-    .show_fps = false,
+    .show_fps = HUD_OFF,
     .frame_rate = 60,
     .pad_menu_combo = true,
     .inv_keys = true,
     .tracker = true,
     .chaos_letters = CHAOS_LETTERS_MAP,
     .diff_damage = 1.0f,
-    .upscaler = UPSCALE_SHARP,  // (MetalFX on macOS, AMD FSR 1 on Windows)
+    .upscaler = UPSCALE_SHARP,  // (MetalFX on macOS, AMD FSR 1 on Linux/Windows)
+    .fsr1_mode = FSR1_OFF,
+    .sharpness = SHARP_DEFAULT,
+    .color_profile = COLOR_ORIGINAL,
+    .color_gamma = 1.0f,
+    .color_contrast = 1.0f,
+    .color_saturation = 1.0f,
+    .menu_language = MENU_LANG_AUTO,
+    .menu_theme = THEME_GARREG,
 };
 
 // The game's own text languages: its RomFS carries these per region (regionUS/USen|USes|USfr, regionEU/EUen|EUes|...,
@@ -50,18 +58,34 @@ Settings g_settings = {
 // reads back (runtime/services/am.c), exactly as it does on the console. Codes as the Switch reports them.
 // English comes in two versions: en-US reads the US text, en-GB the European one (the ENG_E folders, which
 // translation mods such as the Russian one replace).
-const char *const g_language_codes[N_LANGUAGES] = {"auto", "ja", "en-US", "en-GB", "es", "fr", "de", "it", "nl", "ru",
-                                                   "ko", "zh-CN", "zh-TW"};
-const char *const g_language_names[N_LANGUAGES] = {"Auto", "Japanese", "English (US)", "English (UK)", "Spanish",
-                                                   "French", "German", "Italian", "Dutch", "Russian", "Korean",
+const char *const g_language_codes[N_LANGUAGES] = {"auto", "ja", "en-US", "en-GB", "es", "es-419", "fr", "fr-CA", "de",
+                                                   "it", "nl", "ru", "ko", "zh-CN", "zh-TW"};
+const char *const g_language_names[N_LANGUAGES] = {"Auto", "Japanese", "English (US)", "English (UK)", "Spanish (Spain)",
+                                                   "Spanish (Latin America)", "French (France)", "French (Canada)",
+                                                   "German", "Italian", "Dutch", "Russian", "Korean",
                                                    "Chinese (Simplified)", "Chinese (Traditional)"};
+
+#ifdef __linux__
+static const char *spanish_locale(const char *suffix) {
+    if (*suffix != '_') return "es";
+    const char *region = suffix + 1;
+    size_t len = strcspn(region, ".@");
+    static const char *const latin_american[] = {
+        "419", "AR", "BO", "CL", "CO", "CR", "CU", "DO", "EC", "GT", "HN",
+        "MX", "NI", "PA", "PE", "PR", "PY", "SV", "US", "UY", "VE",
+    };
+    for (size_t i = 0; i < sizeof latin_american / sizeof *latin_american; i++)
+        if (strlen(latin_american[i]) == len && !strncmp(region, latin_american[i], len)) return "es-419";
+    return "es";
+}
+#endif
 
 // LANG_AUTO: the host's own language (LANG=es_ES.UTF-8 -> es), en-US when it is none of the game's. Linux only:
 // macOS / Windows apps get no locale variables from the system, so Auto is English there (pick one in settings).
 static const char *host_language(void) {
 #ifndef __linux__
     return "en-US";
-#endif
+#else
     const char *e = getenv("LC_ALL");
     if (!e || !*e) e = getenv("LC_MESSAGES");
     if (!e || !*e) e = getenv("LANG");
@@ -69,13 +93,16 @@ static const char *host_language(void) {
     char l[8] = {0};
     size_t n = 0;
     for (const char *p = e; *p && *p != '.' && *p != '@' && *p != '_' && n < sizeof l - 1; p++) l[n++] = *p;
+    if (!strcmp(l, "es")) return spanish_locale(e + n);
+    if (!strcmp(l, "fr") && strcspn(e + n, ".@") == 3 && !strncmp(e + n, "_CA", 3)) return "fr-CA";
     static const struct { const char *loc, *code; } map[] = {{"ja", "ja"}, {"ko", "ko"}, {"ru", "ru"}, {"nl", "nl"},
-                                                             {"de", "de"}, {"it", "it"}, {"fr", "fr"}, {"es", "es"}};
+                                                             {"de", "de"}, {"it", "it"}, {"fr", "fr"}};
     for (size_t i = 0; i < sizeof map / sizeof *map; i++)
         if (!strcmp(l, map[i].loc)) return map[i].code;
     if (!strcmp(l, "zh")) return e[n] == '_' && e[n + 1] == 'T' ? "zh-TW" : "zh-CN";  // (TW / HK: traditional)
     if (!strcmp(l, "en") && !strncmp(e + n, "_GB", 3)) return "en-GB";
     return "en-US";
+#endif
 }
 
 const char *settings_language(void) {
@@ -89,6 +116,40 @@ const char *settings_language_name(void) {
         if (!strcmp(c, g_language_codes[i])) return g_language_names[i];
     return "English";
 }
+
+bool settings_menu_is_es(void) {
+    if (g_settings.menu_language == MENU_LANG_ES) return true;
+    if (g_settings.menu_language == MENU_LANG_EN) return false;
+    return !strncmp(settings_language(), "es", 2);
+}
+
+void settings_apply_color_preset(int profile) {
+    g_settings.color_profile = (profile >= 0 && profile < COLOR_N) ? profile : COLOR_ORIGINAL;
+    switch (g_settings.color_profile) {
+    case COLOR_VIVID:    g_settings.color_gamma = 0.97f; g_settings.color_contrast = 1.06f; g_settings.color_saturation = 1.18f; break;
+    case COLOR_WARM:     g_settings.color_gamma = 0.98f; g_settings.color_contrast = 1.05f; g_settings.color_saturation = 1.10f; break;
+    case COLOR_CONTRAST: g_settings.color_gamma = 0.95f; g_settings.color_contrast = 1.14f; g_settings.color_saturation = 1.08f; break;
+    case COLOR_ORIGINAL: g_settings.color_gamma = 1.00f; g_settings.color_contrast = 1.00f; g_settings.color_saturation = 1.00f; break;
+    default: break;
+    }
+}
+
+void settings_color_params(float out[4]) {
+    switch (g_settings.color_profile) {
+    case COLOR_VIVID:    out[0] = 0.97f; out[1] = 1.06f; out[2] = 1.18f; out[3] = 0.00f; break;
+    case COLOR_WARM:     out[0] = 0.98f; out[1] = 1.05f; out[2] = 1.10f; out[3] = 0.65f; break;
+    case COLOR_CONTRAST: out[0] = 0.95f; out[1] = 1.14f; out[2] = 1.08f; out[3] = 0.00f; break;
+    case COLOR_CUSTOM:
+        out[0] = g_settings.color_gamma;
+        out[1] = g_settings.color_contrast;
+        out[2] = g_settings.color_saturation;
+        out[3] = 0.00f;
+        break;
+    default: out[0] = 1.00f; out[1] = 1.00f; out[2] = 1.00f; out[3] = 0.00f; break;
+    }
+}
+
+static float clampf_s(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 static void fe3h_settings(void) {
     // Fire Emblem: Three Houses: Link's Awakening's options stay off whatever an older settings file says (their hooks
@@ -109,7 +170,7 @@ void settings_load(void) {
     FILE *f = fopen(SETTINGS_FILE, "r");
     if (!f) { fe3h_settings(); return; }
     char line[256];
-    bool tip_key = false, aspect_key = false;
+    bool tip_key = false, aspect_key = false, fsr1_mode_key = false;
     while (fgets(line, sizeof line, f)) {
         char key[64];
         char val[128];
@@ -129,18 +190,60 @@ void settings_load(void) {
         else if (!strcmp(key, "volume")) g_settings.volume = (float)atof(val);
         else if (!strcmp(key, "reverb")) g_settings.reverb = atoi(val) != 0;
         else if (!strcmp(key, "movie_audio")) g_settings.movie_audio = atoi(val) != 0;
-        else if (!strcmp(key, "show_fps")) g_settings.show_fps = atoi(val) != 0;
-        else if (!strcmp(key, "frame_rate")) g_settings.frame_rate = atoi(val) == 30 ? 30 : 60;
+        else if (!strcmp(key, "show_fps")) {
+            int v = atoi(val);
+            g_settings.show_fps = v < HUD_OFF ? HUD_OFF : v > HUD_DETAILED ? HUD_DETAILED : v;
+        }
+        else if (!strcmp(key, "frame_rate")) {
+            int f_ = atoi(val);
+            g_settings.frame_rate = (f_ == 30 || f_ == 40 || f_ == 45 || f_ == 60 || f_ == 90 || f_ == 120) ? f_ : 60;
+        }
         else if (!strcmp(key, "resolution")) {
             int n = atoi(val);
             g_settings.res_mode = !strcmp(val, "900p") ? RES_900 : !strcmp(val, "dynamic") ? RES_DYNAMIC : (!strcmp(val, "75%") || !strcmp(val, "67%")) ? RES_Q75 :
                                   !strcmp(val, "50%") ? RES_Q50 : !strcmp(val, "25%") ? RES_Q25 :
                                   (n >= 1 && n <= 4) ? n : n > 4 ? 4 : RES_MATCH;  // (5x-8x were removed)
         }
-        else if (!strcmp(key, "upscaler"))
-            g_settings.upscaler = !strcmp(val, "bilinear") ? UPSCALE_BILINEAR :
-                                  (!strcmp(val, "integer") || !strcmp(val, "nearest")) ? UPSCALE_INTEGER : UPSCALE_SHARP;  // (metalfx / fsr1: this OS's)
+        else if (!strcmp(key, "upscaler")) {
+            if (!strcmp(val, "integer") || !strcmp(val, "nearest")) g_settings.upscaler = UPSCALE_INTEGER;
+            else if (!strcmp(val, "bilinear")) {
+                g_settings.upscaler = UPSCALE_SHARP;
+                if (!fsr1_mode_key) g_settings.fsr1_mode = FSR1_OFF;
+            } else g_settings.upscaler = UPSCALE_SHARP;
+        }
+        else if (!strcmp(key, "fsr1_mode")) {
+            fsr1_mode_key = true;
+            g_settings.fsr1_mode = !strcmp(val, "ultra_quality") || !strcmp(val, "ultra") ? FSR1_ULTRA
+                                 : !strcmp(val, "quality") ? FSR1_QUALITY
+                                 : !strcmp(val, "balanced") ? FSR1_BALANCED
+                                 : !strcmp(val, "performance") ? FSR1_PERFORMANCE
+                                 : FSR1_OFF;
+        }
+        else if (!strcmp(key, "sharpness"))
+            g_settings.sharpness = !strcmp(val, "off") ? SHARP_OFF : !strcmp(val, "low") ? SHARP_LOW
+                                 : !strcmp(val, "high") ? SHARP_HIGH : SHARP_DEFAULT;
+        else if (!strcmp(key, "color_profile"))
+            g_settings.color_profile = !strcmp(val, "vivid") ? COLOR_VIVID
+                                     : !strcmp(val, "warm") ? COLOR_WARM
+                                     : !strcmp(val, "contrast") ? COLOR_CONTRAST
+                                     : !strcmp(val, "custom") ? COLOR_CUSTOM
+                                     : COLOR_ORIGINAL;
+        else if (!strcmp(key, "color_gamma")) g_settings.color_gamma = clampf_s((float)atof(val), 0.80f, 1.20f);
+        else if (!strcmp(key, "color_contrast")) g_settings.color_contrast = clampf_s((float)atof(val), 0.80f, 1.30f);
+        else if (!strcmp(key, "color_saturation")) g_settings.color_saturation = clampf_s((float)atof(val), 0.70f, 1.50f);
+        else if (!strcmp(key, "menu_language"))
+            g_settings.menu_language = !strcmp(val, "es") ? MENU_LANG_ES : !strcmp(val, "en") ? MENU_LANG_EN : MENU_LANG_AUTO;
+        else if (!strcmp(key, "menu_theme"))
+            g_settings.menu_theme = !strcmp(val, "black_eagles") ? THEME_EAGLES
+                                  : !strcmp(val, "blue_lions") ? THEME_LIONS
+                                  : !strcmp(val, "golden_deer") ? THEME_DEER
+                                  : !strcmp(val, "ashen_wolves") ? THEME_WOLVES
+                                  : THEME_GARREG;
         else if (!strcmp(key, "antialias")) g_settings.antialias = !strcmp(val, "off") ? AA_OFF : AA_SMAA;  // ("fxaa": SMAA now)
+        else if (!strcmp(key, "anisotropic_filtering")) {
+            int n = atoi(val);
+            g_settings.anisotropy = (n == 2 || n == 4 || n == 8 || n == 16) ? n : 0;
+        }
         else if (!strcmp(key, "shader_wait")) g_settings.shader_wait = !strcmp(val, "off") ? SHADER_WAIT_OFF :
                                                                     !strcmp(val, "full") ? SHADER_WAIT_FULL : SHADER_WAIT_BALANCED;
         else if (!strcmp(key, "inv_keys")) g_settings.inv_keys = atoi(val) != 0;
@@ -204,8 +307,24 @@ void settings_save(void) {
     fprintf(f, "show_fps = %d\n", g_settings.show_fps);
     fprintf(f, "frame_rate = %d\n", g_settings.frame_rate);
     fprintf(f, "upscaler = %s\n", g_settings.upscaler == UPSCALE_INTEGER ? "integer" :
-               g_settings.upscaler == UPSCALE_METALFX ? "metalfx" : g_settings.upscaler == UPSCALE_FSR1 ? "fsr1" : "bilinear");
+               g_settings.upscaler == UPSCALE_METALFX ? "metalfx" : "fsr1");
+    static const char *const fsr_modes[] = {"off", "ultra_quality", "quality", "balanced", "performance"};
+    fprintf(f, "fsr1_mode = %s\n", fsr_modes[g_settings.fsr1_mode >= 0 && g_settings.fsr1_mode < FSR1_N ? g_settings.fsr1_mode : 0]);
+    static const char *const sharps[] = {"off", "low", "default", "high"};
+    fprintf(f, "sharpness = %s\n", sharps[g_settings.sharpness & 3]);
+    static const char *const cprofs[] = {"original", "vivid", "warm", "contrast", "custom"};
+    fprintf(f, "color_profile = %s\n", cprofs[g_settings.color_profile >= 0 && g_settings.color_profile < COLOR_N ? g_settings.color_profile : 0]);
+    fprintf(f, "color_gamma = %.2f\ncolor_contrast = %.2f\ncolor_saturation = %.2f\n",
+            g_settings.color_gamma, g_settings.color_contrast, g_settings.color_saturation);
+    static const char *const mlangs[] = {"auto", "en", "es"};
+    fprintf(f, "menu_language = %s\n", mlangs[g_settings.menu_language >= 0 && g_settings.menu_language <= 2 ? g_settings.menu_language : 0]);
+    static const char *const mthemes[] = {"garreg_mach", "black_eagles", "blue_lions", "golden_deer", "ashen_wolves"};
+    fprintf(f, "menu_theme = %s\n", mthemes[g_settings.menu_theme >= 0 && g_settings.menu_theme < THEME_N ? g_settings.menu_theme : 0]);
     fprintf(f, "antialias = %s\n", g_settings.antialias == AA_SMAA ? "smaa" : "off");
+    if (g_settings.anisotropy == 2 || g_settings.anisotropy == 4 || g_settings.anisotropy == 8 || g_settings.anisotropy == 16)
+        fprintf(f, "anisotropic_filtering = %dx\n", g_settings.anisotropy);
+    else
+        fprintf(f, "anisotropic_filtering = off\n");
     static const char *const waits[] = {"off", "balanced", "full"};
     fprintf(f, "shader_wait = %s\n", waits[g_settings.shader_wait % 3]);
     if (g_settings.res_mode == RES_900) fprintf(f, "resolution = 900p\n");

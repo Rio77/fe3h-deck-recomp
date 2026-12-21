@@ -30,12 +30,22 @@ void mods_note_file(void *ctx, int dir, const char *rel, int replaced);
 // After the layout: what each mod brought, for the log.
 void mods_report(void);
 
+// ---- data patches from a mod's exefs/ folder (IPS / IPS32, data sections only: .rodata, .data, .bss)
+typedef struct {
+    const char *name;
+    uint8_t *image;
+    uint64_t size;
+    const uint8_t *build_id;
+    uint64_t text_off, text_size, ro_off, ro_size, data_off, data_size;
+} ModsImage;
+int mods_patch_images(const char *game_root, const ModsImage *img, int n);
+
 // ---- the start screen's Mods tab (runtime/ui/launcher.mm)
 enum { MOD_TEXT_NONE = 0, MOD_TEXT_US = 1, MOD_TEXT_EU = 2 };  // (bits) the English text a mod changes: US / European
 typedef struct {
     char name[256];               // its folder in <game files>/mods
     int place;                    // 0: off; else its place in the load order (1 first; later ones win)
-    bool has_romfs, has_exefs;    // (exefs: code changes, which can't apply)
+    bool has_romfs, has_exefs;    // (exefs: data patches apply, code changes can't)
     int dlc_packs;                // DLC packs it has files for
     int new_files, replaced_files;    // romfs files: new / at the game's own paths
     int index_changed, index_added;   // update index entries changed / added against the game's

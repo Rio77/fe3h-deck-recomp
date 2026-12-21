@@ -25,6 +25,7 @@
 #include "imgui_internal.h"  // (SetKeyOwner)
 #include "option_rows.h"
 #include "osk.h"
+#include "pad_nav.h"
 #include "theme.h"
 #ifdef __APPLE__
 #include "imgui_impl_metal.h"
@@ -57,6 +58,7 @@ bool vk_frame_begin(const float clear[4]);
 void vk_frame_end(const char *shot_path);
 void *vk_frame_cmd(void);
 bool vk_imgui_backend_init(void);
+uint64_t vk_imgui_pipeline(void);  // (0: ImGui's own; imgui_glue.cpp)
 void vk_imgui_backend_shutdown(void);
 uint64_t vk_imgui_texture_rgba(const void *rgba, int w, int h);
 #endif
@@ -92,7 +94,8 @@ static void save_png(id<MTLTexture> tex, const char *path) {
 // it): beta_<n> until 1.0, then v<major>.<minor>.<patch>.
 #define LARECOMP_VERSION "beta_4"
 // This fork's own release version (the Makefile's release file names, the start screen's corner)
-#define FE3H_VERSION "0.3.1"
+#define FE3H_VERSION "1.0.0"
+extern "C" const char *launcher_version(void) { return FE3H_VERSION; }
 
 // ------------------------------------------------------------------ update check
 // The start screen asks GitHub for the project's releases once per launch (a background curl, which macOS and
@@ -267,13 +270,16 @@ static void set_job(const std::string &s, bool failed = false, const std::string
     pthread_mutex_unlock(&g_lock);
 }
 
-// Setup failures: a short headline and what to do next (also LARECOMP_LAUNCHER_SHOT=<f>:fail<1-8>, screenshots)
-enum { FAIL_NOT_FOUND = 1, FAIL_UNUSABLE, FAIL_COPY, FAIL_VERSION, FAIL_MISSING, FAIL_BUILD, FAIL_UPDATE_ONLY, FAIL_OWN_COPY };
+// Setup failures: a short headline and what to do next
+enum { FAIL_NOT_FOUND = 1, FAIL_UNUSABLE, FAIL_COPY, FAIL_VERSION, FAIL_MISSING, FAIL_BUILD, FAIL_UPDATE_ONLY, FAIL_OWN_COPY,
+       FAIL_DISK_FULL, FAIL_COMPILER_CACHE, FAIL_COUNT };
 static void set_failure(int k) {
     static const char *const head[] = {"", "No game files found in that folder", "Those files can't be used",
                                        "Setup didn't finish", "Not the right game", "Game files incomplete",
                                        "The game code didn't build", "Only the update's files",
-                                       "That's FE3H Recomp's own copy"};
+                                       "That's FE3H Recomp's own copy",
+                                       "The game code didn't build: the disk is full",
+                                       "The game code didn't build"};
     static const char *const hint[] = {
         "",
         "Choose the folder that holds the game files.",
@@ -281,11 +287,15 @@ static void set_failure(int k) {
         "Make sure there's about 12 GB free and try again.",
         "Choose the files of Fire Emblem: Three Houses, version 1.2.0 (the game with its update applied).",
         "Some files are missing. Choose the folder again; if it happens again, copy your extracted game files again.",
-        "Make sure there's about 2 GB free and try again. If it keeps happening, report it on GitHub.",
+        "fe3hrecomp.log in the program's folder says why. Try again; if it keeps happening, report it on GitHub and attach that file.",
         "Those are the files of the 1.2.0 update alone. Extract the base game with the update applied (one romfs "
         "folder holding both) and choose that folder.",
-        "Choose the folder with your own extracted game files (exefs and romfs) instead."};
-    if (k >= 1 && k <= 8) set_job(head[k], true, hint[k]);
+        "Choose the folder with your own extracted game files (exefs and romfs) instead.",
+        "Make sure there's about 2 GB free on the drive with the game files and try again.",
+        "The compiler that builds the game code couldn't use its cache folder. Please report it on GitHub and attach "
+        "fe3hrecomp.log from the program's folder."};
+    static_assert(sizeof head / sizeof *head == FAIL_COUNT && sizeof hint / sizeof *hint == FAIL_COUNT, "one each");
+    if (k >= 1 && k < FAIL_COUNT) set_job(head[k], true, hint[k]);
 }
 
 static bool is_dir(const std::string &p) {
@@ -329,6 +339,24 @@ static bool is_pack_id(const std::string &n) {
     if (n.size() != 16) return false;
     for (char c : n) if (!isxdigit((unsigned char)c)) return false;
     return true;
+}
+#define DLC_PACKS 6
+static std::vector<std::string> own_dlc(void) {
+    std::vector<std::string> packs;
+    std::string dir = g_root + "/dlc";
+    if (DIR *d = opendir(dir.c_str())) {
+        while (struct dirent *e = readdir(d)) {
+            std::string n = e->d_name;
+            if (is_pack_id(n) && (is_dir(dir + "/" + n + "/romfs") || file_exists(dir + "/" + n + "/romfs.bin")))
+                packs.push_back(n);
+        }
+        closedir(d);
+    }
+    std::sort(packs.begin(), packs.end());
+    return packs;
+}
+static std::string dlc_count(int n) {
+    return std::to_string(n) + (n < DLC_PACKS ? " of " + std::to_string(DLC_PACKS) : "") + " DLC packs";
 }
 static void find_dlc(const std::string &dir, int depth, std::vector<std::string> &packs) {
     if (depth > 3 || !packs.empty()) return;
@@ -419,7 +447,10 @@ static bool build_game_code(void) {
     bool ok = gamebuild_run(g_root.c_str(), &o, why, sizeof why);
     if (!ok) {
         fprintf(stderr, "[launcher] game code: %s\n", why);
-        set_failure(FAIL_BUILD);
+        GameBuildFailKind kind = gamebuild_fail_kind();
+        set_failure(kind == GAMEBUILD_FAIL_DISK_FULL      ? FAIL_DISK_FULL
+                    : kind == GAMEBUILD_FAIL_COMPILER_CACHE ? FAIL_COMPILER_CACHE
+                                                            : FAIL_BUILD);
     }
     return ok;
 }
@@ -852,27 +883,6 @@ static bool menu_item(const char *label, bool enabled, bool *hovered = NULL, con
     return clicked;
 }
 
-// Controllers, as in the in-game menu (runtime/ui/menu.mm): read straight from SDL, Nintendo layout - the right face
-// button (A) confirms, the bottom one (B) goes back; d-pad / left stick move. (ImGui's own SDL gamepad handling is
-// switched off: it used the Xbox layout and, per the user, didn't work on the start screen.)
-static ImGuiKey launcher_pad_key(Uint8 b) {
-    switch (b) {
-    case SDL_GAMEPAD_BUTTON_EAST: return ImGuiKey_GamepadFaceDown;   // A: activate
-    case SDL_GAMEPAD_BUTTON_SOUTH: return ImGuiKey_GamepadFaceRight; // B: back
-    case SDL_GAMEPAD_BUTTON_NORTH: return ImGuiKey_GamepadFaceUp;
-    case SDL_GAMEPAD_BUTTON_WEST: return ImGuiKey_GamepadFaceLeft;
-    case SDL_GAMEPAD_BUTTON_DPAD_UP: return ImGuiKey_GamepadDpadUp;
-    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return ImGuiKey_GamepadDpadDown;
-    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return ImGuiKey_GamepadDpadLeft;
-    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return ImGuiKey_GamepadDpadRight;
-    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return ImGuiKey_GamepadL1;
-    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return ImGuiKey_GamepadR1;
-    case SDL_GAMEPAD_BUTTON_START: return ImGuiKey_GamepadStart;
-    case SDL_GAMEPAD_BUTTON_BACK: return ImGuiKey_GamepadBack;
-    default: return ImGuiKey_None;
-    }
-}
-
 static void launcher_pad_open_all(void) {
     int n = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&n);
@@ -881,8 +891,9 @@ static void launcher_pad_open_all(void) {
     SDL_free(ids);
 }
 
-// true when the event was a controller event (handled here)
-static bool launcher_pad_event(const SDL_Event &e) {
+static UiStick g_stick;
+// Feed SDL controller events through the same menu mapping as the in-game overlay.
+static bool launcher_pad_event(const SDL_Event &e, UiMenuPad &pad) {
     ImGuiIO &io = ImGui::GetIO();
     switch (e.type) {
     case SDL_EVENT_GAMEPAD_ADDED:
@@ -890,32 +901,24 @@ static bool launcher_pad_event(const SDL_Event &e) {
         io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
         return true;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP: {
-        ImGuiKey k = launcher_pad_key(e.gbutton.button);
+        pad.sync(io, g_stick);
+        int button = e.gbutton.button;
+        ImGuiKey k = is_face_button(button) ? pad.faces[button] : ui_pad_navigation_key(button);
         if (k != ImGuiKey_None) io.AddKeyEvent(k, e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
         return true;
     }
     case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
         float v = e.gaxis.value / 32767.0f;
-        // the left stick also works as the d-pad (ImGui moves between items with the d-pad only; the stick scrolls):
-        // pressed past half way, released under 0.3
         if (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX || e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) {
-            static bool held[4];  // left, right, up, down
-            bool x = e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX;
-            int neg = x ? 0 : 2, pos = neg + 1;
-            const ImGuiKey keys[4] = {ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadDpadUp,
+            int was, d = ui_stick_dir(g_stick, e.gaxis.axis, v, &was);
+            const ImGuiKey dpad[4] = {ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadDpadUp,
                                       ImGuiKey_GamepadDpadDown};
-            for (int i : {neg, pos}) {
-                float m = i == neg ? -v : v;
-                bool now = held[i] ? m > 0.3f : m > 0.5f;
-                if (now != held[i]) { held[i] = now; io.AddKeyEvent(keys[i], now); }
+            const ImGuiKey stick[4] = {ImGuiKey_GamepadLStickLeft, ImGuiKey_GamepadLStickRight, ImGuiKey_GamepadLStickUp,
+                                       ImGuiKey_GamepadLStickDown};
+            if (d != was) {
+                if (was >= 0) io.AddKeyEvent(dpad[was], false), io.AddKeyAnalogEvent(stick[was], false, 0);
+                if (d >= 0) io.AddKeyEvent(dpad[d], true), io.AddKeyAnalogEvent(stick[d], true, 0);
             }
-        }
-        if (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX) {
-            io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickLeft, v < -0.3f, v < -0.3f ? -v : 0);
-            io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickRight, v > 0.3f, v > 0.3f ? v : 0);
-        } else if (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) {
-            io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickUp, v < -0.3f, v < -0.3f ? -v : 0);
-            io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickDown, v > 0.3f, v > 0.3f ? v : 0);
         }
         return true;
     }
@@ -1020,24 +1023,13 @@ static void prelaunch_tab(float sc) {
     ImGui::Spacing();
     heading("DLC");
     {  // the packs in <game files>/dlc (runtime/services/aoc.c): each folder named by its content id
-        static std::vector<std::string> packs;  // (content ids)
+        static std::vector<std::string> packs;
         static bool scanned;
-        if (!scanned) {
-            scanned = true;
-            std::string dir = g_root + "/dlc";
-            if (DIR *d = opendir(dir.c_str())) {
-                while (struct dirent *e = readdir(d)) {
-                    std::string n = e->d_name;
-                    if (n.size() == 16 && is_dir(dir + "/" + n)) packs.push_back(n);
-                }
-                closedir(d);
-            }
-            std::sort(packs.begin(), packs.end());
-        }
+        if (!scanned) scanned = true, packs = own_dlc();
         if (packs.empty()) {
             ImGui::TextUnformatted("No DLC found.");
         } else {
-            ImGui::Text("%d pack%s installed:", (int)packs.size(), packs.size() == 1 ? "" : "s");
+            ImGui::Text("%s installed:", dlc_count((int)packs.size()).c_str());
             for (auto &pk : packs)
                 ImGui::Text("    %s", pk.c_str());
         }
@@ -1164,8 +1156,8 @@ static void mods_describe() {
     g_mod_desc.clear();
     for (auto &m : g_mod_list) {
         std::string d;
-        if (!m.has_romfs && !m.dlc_packs) {
-            d = "No romfs or dlc folder in it: not a mod this can load.";
+        if (!m.has_romfs && !m.dlc_packs && !m.has_exefs) {
+            d = "No romfs, dlc or exefs folder in it: not a mod this can load.";
         } else {
             char b[512];
             if (m.has_romfs) {
@@ -1183,8 +1175,8 @@ static void mods_describe() {
             }
             if (m.text & MOD_TEXT_EU) d += "\n\nChanges the European English text: set Language to English (UK) to see it.";
             if (m.text & MOD_TEXT_US) d += "\n\nChanges the US English text: set Language to English (US) to see it.";
-            if (m.has_exefs) d += "\n\nAlso has code changes (an exefs folder): those can't apply to " RT_APP_NAME ", only "
-                                  "its data is used.";
+            if (m.has_exefs) d += std::string(d.empty() ? "" : "\n\n") + "Has an exefs folder: its patches to the game's data are applied, code changes "
+                                  "can't apply to " RT_APP_NAME ".";
         }
         d += "\n\nLeft / right: off, or its place in the load order. Where two mods change the same thing, the later one "
              "wins. Applies when the game starts.";
@@ -1259,7 +1251,7 @@ extern "C" void launcher_mods_tab(float sc) {
         std::vector<const char *> names;
         for (auto &l : labels) names.push_back(l.c_str());
         int v = m.place;
-        if (!m.has_romfs && !m.dlc_packs) opt_disable_next();
+        if (!m.has_romfs && !m.dlc_packs && !m.has_exefs) opt_disable_next();
         if (opt_choice(m.name, &v, names.data(), (int)names.size(), 0, g_mod_desc[i].c_str(), false) && v != m.place) {
             int old = m.place;
             for (auto &o : g_mod_list) {  // (out of its old place, into the new one)
@@ -1410,6 +1402,7 @@ extern "C" void launcher_run(const char *root) {
         if (seeds[i] == g_settings.rando_seed) choice = (int)i + 1;
     Page page = status.empty() ? MAIN : SETUP;
     bool play = false;
+    UiMenuPad pad;
     // LARECOMP_LAUNCHER_SHOT=<frame>[:<page>] (test): save build/launcher.png at that frame and exit; page: settings[:<tab>] / askdelete / setup
     long shot_at = getenv("LARECOMP_LAUNCHER_SHOT") ? atol(getenv("LARECOMP_LAUNCHER_SHOT")) : 0, frame = 0;
     if (shot_at) {
@@ -1472,7 +1465,7 @@ extern "C" void launcher_run(const char *root) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (page == SETTINGS && bind_capture_event(&e)) continue;  // (waiting for a new binding: controls_ui.mm)
-            if (!launcher_pad_event(e)) ImGui_ImplSDL3_ProcessEvent(&e);
+            if (!launcher_pad_event(e, pad)) ImGui_ImplSDL3_ProcessEvent(&e);
             if (e.type == SDL_EVENT_QUIT) exit(0);
         }
         // extraction finished: re-check, load the background
@@ -1520,6 +1513,8 @@ extern "C" void launcher_run(const char *root) {
             // controller presses launcher_pad_event fed in and turns gamepad navigation off: set it again while a
             // controller is connected
             if (SDL_HasGamepad()) io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+            pad.sync(io, g_stick);
+            ui_nav_repeat(io, ui_text_busy());
             ImGui::NewFrame();
 
             ImVec2 ds = io.DisplaySize;
@@ -1924,16 +1919,9 @@ extern "C" void launcher_run(const char *root) {
                 }
                 ImGui::TextColored(ImVec4(0.45f, 0.95f, 0.55f, 1), "Game files ready.");
                 ImGui::SetCursorPosX(x0);
-                static int ndlc = -1;  // (the packs in <game files>/dlc: runtime/services/aoc.c)
-                if (ndlc < 0) {
-                    ndlc = 0;
-                    if (DIR *d = opendir((g_root + "/dlc").c_str())) {
-                        while (struct dirent *e = readdir(d))
-                            if (strlen(e->d_name) == 16 && is_dir(g_root + "/dlc/" + e->d_name)) ndlc++;
-                        closedir(d);
-                    }
-                }
-                if (ndlc) ImGui::TextColored(ImVec4(0.66f, 0.76f, 0.98f, 1), "Nintendo Switch  \xc2\xb7  v1.2.0  \xc2\xb7  %d DLC pack%s", ndlc, ndlc == 1 ? "" : "s");
+                static int ndlc = -1;
+                if (ndlc < 0) ndlc = (int)own_dlc().size();
+                if (ndlc) ImGui::TextColored(ImVec4(0.66f, 0.76f, 0.98f, 1), "Nintendo Switch  \xc2\xb7  v1.2.0  \xc2\xb7  %s", dlc_count(ndlc).c_str());
                 else ImGui::TextColored(ImVec4(0.66f, 0.76f, 0.98f, 1), "Nintendo Switch  \xc2\xb7  v1.2.0");
                 if (!g_romfs_dirty.empty()) {  // (mods or edited files in the game files: a crash risk, not a blocker)
                     ImGui::SetCursorPosX(x0);
@@ -2045,7 +2033,8 @@ extern "C" void launcher_run(const char *root) {
                 exit(0);
             }
 #else
-            ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)vk_frame_cmd());
+            ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)vk_frame_cmd(),
+                                            (VkPipeline)(uintptr_t)vk_imgui_pipeline());
             bool shot = shot_at && ++frame == shot_at;
             vk_frame_end(shot ? getenv("LARECOMP_SHOT_PATH") ? getenv("LARECOMP_SHOT_PATH") : "build/launcher.png" : NULL);
             if (shot) exit(0);

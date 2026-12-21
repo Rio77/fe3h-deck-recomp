@@ -9,6 +9,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -358,6 +359,18 @@ void romfs_layout_free(RomfsLayout *l) {
 }
 
 // ------------------------------------------------------------------ copying the player's folder
+// A new file to write, never an existing one (NULL, errno EEXIST). Prevents truncating a player's file via hard link.
+static FILE *create_new(const char *path) {
+#ifdef O_BINARY
+    int fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_BINARY, 0644);
+#else
+    int fd = open(path, O_CREAT | O_EXCL | O_WRONLY, 0644);
+#endif
+    FILE *f = fd >= 0 ? fdopen(fd, "wb") : NULL;
+    if (fd >= 0 && !f) close(fd);
+    return f;
+}
+
 static bool copy_file(const char *src, const char *dst, uint64_t size, uint64_t *done, uint64_t total,
                       void (*progress)(uint64_t, uint64_t)) {
     remove(dst);
@@ -370,7 +383,7 @@ static bool copy_file(const char *src, const char *dst, uint64_t size, uint64_t 
     if (link(src, dst) == 0) goto linked;  // (same volume: a hard link)
 #endif
     {
-        FILE *in = fopen(src, "rb"), *out = in ? fopen(dst, "wb") : NULL;
+        FILE *in = fopen(src, "rb"), *out = in ? create_new(dst) : NULL;
         bool ok = in && out;
         static uint8_t buf[1 << 20];
         while (ok) {

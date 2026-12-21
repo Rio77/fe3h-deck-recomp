@@ -18,7 +18,8 @@ forbidden_parts = {'save', 'saves', 'amiibo', 'extracted', 'romfs', 'exefs', 'ca
 forbidden_names = {'DATA0.bin', 'DATA1.bin', 'INFO0.bin', 'INFO2.bin', 'DlcVersion.bin', 'romfs.bin',
                    'warm.bin', 'warm_cs.bin', 'rclone.conf', 'deck_build_key', 'known_hosts', 'fe3hrecomp.ini'}
 forbidden_suffixes = {'.nso', '.npdm', '.nca', '.nsp', '.nsz', '.xci', '.webm', '.mp4', '.bntx', '.bfres', '.bfttf', '.spv', '.rdc', '.log', '.rej'}
-images = {'icon.svg', 'icon_1024.png', 'icon.png', 'fe3hrecomp.png'}
+images = {'icon.svg', 'icon_1024.png', 'icon.png', 'fe3hrecomp.png',
+          'gameplay-hero.png', 'menu-video.png', 'menu-color.png', 'menu-game.png', 'menu-controls.png'}
 fonts = {'Baloo2-SemiBold.ttf', 'EBGaramond12-Regular.ttf'}
 problems = []
 manifest = []

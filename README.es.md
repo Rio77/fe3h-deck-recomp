@@ -14,9 +14,48 @@ Adaptación nativa para Linux de *Fire Emblem: Three Houses*, optimizada y proba
 
 El recompilador estático traduce el código AArch64 original a C y lo compila localmente. El runtime nativo implementa los servicios del sistema que utiliza el juego, con gráficos Vulkan y bibliotecas nativas de audio y vídeo. Para jugar no se necesitan Wine ni Proton. FE3H Recomp y LASRecomp aportan la base; este fork adapta selectivamente su código y añade las optimizaciones Linux documentadas en [UPSTREAM.md](UPSTREAM.md).
 
+## Capturas
+
+<p align="center">
+  <a href="docs/screenshots/gameplay-hero.png">
+    <img src="docs/screenshots/gameplay-hero.png" alt="FE3H Deck Recomp gameplay" width="100%">
+  </a>
+</p>
+
+<table align="center">
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/screenshots/menu-video.png"><img src="docs/screenshots/menu-video.png" alt="Menú F1 Vídeo (Garreg Mach)" width="100%"></a><br>
+      <sub><b>F1 → Vídeo</b> (Garreg Mach, 30–120 FPS, AMD FSR 1 y RCAS)</sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/screenshots/menu-color.png"><img src="docs/screenshots/menu-color.png" alt="Menú F1 Color e Imagen (Leones Azules)" width="100%"></a><br>
+      <sub><b>F1 → Color e imagen</b> (tema Leones Azules, perfil Vivid y controles)</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/screenshots/menu-game.png"><img src="docs/screenshots/menu-game.png" alt="Menú F1 Juego (Águilas Negras, Español)" width="100%"></a><br>
+      <sub><b>F1 → Juego</b> (tema Águilas Negras, interfaz ES/EN y Amiibo)</sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/screenshots/menu-controls.png"><img src="docs/screenshots/menu-controls.png" alt="Menú F1 Controles (Lobos Plateados)" width="100%"></a><br>
+      <sub><b>F1 → Controles</b> (tema Lobos Plateados, cámara con ratón y mapeo)</sub>
+    </td>
+  </tr>
+</table>
+
 ## Estado
 
-Versión actual: **0.3.1** (motor opt5 validado + Vulkan asíncrono / GPL fast-link + shaders de iluminación estructurados ampliados + soporte Amiibo y audio PulseAudio en modo escritorio). Probada en Steam Deck LCD en modo dock y portátil, conservando resoluciones internas ajustables, audio y cinemáticas. El destino publicado es Linux x86-64; otros dispositivos no recibieron la misma validación. Este repositorio no distribuye ni mantiene una compilación Windows.
+Versión actual: **1.0.0** (menú F1 bilingüe de Garreg Mach y las Cuatro Casas, presets AMD FSR 1 + nitidez RCAS, calibración de Color e Imagen sin coste extra, límites de 30–120 FPS con desbloqueo del limitador del juego, HUD detallado estabilizado, soporte Amiibo, PulseAudio automático en escritorio/Game Mode y últimas correcciones de upstream y GPU Linux). Probada en Steam Deck LCD en modo dock y portátil, conservando resoluciones internas ajustables, audio y cinemáticas. El destino publicado es Linux x86-64; otros dispositivos no recibieron la misma validación. Este repositorio no distribuye ni mantiene una compilación Windows.
+
+Novedades destacadas de la **1.0.0**:
+- **Menú F1 rediseñado (Garreg Mach y las Cuatro Casas, EN/ES):** tipografía clásica EB Garamond, diseño compacto sin solapamientos, **5 temas dinámicos** (`Garreg Mach`, `Águilas Negras`, `Leones Azules`, `Ciervos Dorados`, `Lobos Plateados`), interfaz completa en inglés y español (`Idioma del menú`: `Auto` / `English` / `Español`) con IDs estables al cambiar idioma, mayúsculas UTF-8 con tildes/`ñ` y reinicio limpio del panel de descripción al cambiar pestaña.
+- **Presets de AMD FSR 1 + nitidez RCAS:** reemplaza la opción separada Bilinear por un selector unificado `Modo FSR 1` (`Desactivado (Nativo)`, `Ultra Calidad 75%`, `Calidad 66,7%`, `Equilibrado 58%`, `Rendimiento 50%`), bloquea la `Resolución interna` al activar un preset, funciona junto a **SMAA** y **RCAS** (`Desactivado / Bajo / Predeterminado / Alto`) e incluye **Filtrado anisotrópico** en vivo (`2x–16x`). El valor antiguo `upscaler = bilinear` migra automáticamente a `fsr1` + `Off (Native)`.
+- **Calibración de Color e Imagen en tiempo real (0 ms extra):** aplicada directamente en `present.frag` con **5 perfiles** (`Original`, `Vivid (Deck LCD)`, `Monasterio cálido`, `Alto contraste`, `Personalizado`) y deslizadores de **Gamma/Brillo**, **Contraste** y **Saturación**.
+- **Límites de FPS ampliados (30 / 40 / 45 / 60 / 90 / 120 FPS):** controla `30 / 40 / 45` con `present_interval_wait` y `60 / 90 / 120 Hz` mediante `vi.c` desbloqueando el limitador interno del juego (`f_70005be430` en `framepace.c`, desactivable con `FE3H_LIMITER_UNLOCK=0`) para Steam Deck LCD 40 Hz, OLED 90 Hz, Steam Machine y pantallas Linux de alta tasa.
+- **HUD de rendimiento estilo Garreg Mach estabilizado:** `Desactivado`, `Compacto` (FPS) y `Detallado` (FPS enteros, frametime, resolución interna→salida y estado FSR 1/RCAS) con muestreo suavizado en ventana de `0,50 s`.
+- **Correcciones de upstream y GPU Linux:** activa `FE3H_MANAGED_HEAP` por defecto en toda GPU Linux con `VK_EXT_map_memory_placed` (soluciona el Issue #2; `=0` lo desactiva), workaround RADV para Mesa 26.3.1+, pipeline ImGui GPL con varyings planos, `uses_gmem_store` + vista dummy 1D, caché BRX, guardia `CsProg.heavy`, navegación `pad_nav.h`, idiomas `es-419` / `fr-CA`, mods solo-datos `.ips` / `.ips32`, seguridad `O_EXCL` en guardados e indicador `X of 6 DLC packs`.
 
 Las mejoras de la 0.3.1 añaden **soporte nativo de Amiibo (`nn::nfp`)** con selector en *Ajustes > Game > Amiibo* (F1 / Minus+Plus) que escanea volcados `.bin` en `<carpeta de instalación>/Amiibo/` (volviendo automáticamente a `None` tras cada lectura completada en el Pabellón del Monasterio de Garreg Mach, esperando de forma segura si `None` está elegido y excluyendo cualquier archivo `.bin` de los paquetes de lanzamiento), y amplían la **selección automática de PulseAudio** (`open_audio_stream()` en `audio.c`) también al **Modo Escritorio** en Linux (corrigiendo la distorsión robótica de SDL3 con PipeWire en el Monasterio, respetando `SDL_AUDIO_DRIVER`, `FE3H_AUDIO_AUTO_PULSE=0` y el fallback automático a SDL).
 
@@ -42,7 +81,7 @@ En `match`, las comparaciones del monasterio mejoraron el p99 del tiempo de foto
 
 La release ofrece un paquete de instalación para Steam Deck que ya contiene la AppImage. Descargá ese instalador para jugar. El código del proyecto en ZIP/TAR.GZ y las fuentes correspondientes completas en TAR.GZ están disponibles por separado para compilar y cumplir las licencias; no son pasos adicionales de instalación.
 
-1. Descargá `FE3H-Deck-Recomp-0.3.1-steamdeck.tar.gz` desde [Releases](https://github.com/Rio77/fe3h-deck-recomp/releases/latest). Extraelo en una carpeta escribible desde el modo escritorio.
+1. Descargá `FE3H-Deck-Recomp-1.0.0-steamdeck.tar.gz` desde [Releases](https://github.com/Rio77/fe3h-deck-recomp/releases/latest). Extraelo en una carpeta escribible desde el modo escritorio.
 2. Conservá todos sus archivos juntos y abrí **Install.desktop**. Permití la ejecución si KDE lo solicita. Seleccioná tus `exefs`, `romfs` y, opcionalmente, la carpeta de DLC.
 3. Esperá a que termine la copia y compilación local. La importación completa probada en la Deck tardó unos 43 minutos; puede variar según hardware, archivos y caché. No es el tiempo habitual de arranque del juego.
 4. Abrí **FE3H Deck Recomp** desde el escritorio. Para usar el modo Juego, agregá manualmente el **FE3H.sh** instalado a Steam como juego externo.

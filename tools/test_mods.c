@@ -252,6 +252,46 @@ int main(void) {
         CHECK(mods_check_conflicts(T, again, m2, count_line, &lines) == 0, "one mod: no conflicts");
     }
 
+    // ---- exefs data patches on a made-up module: text 0x000-0x400, rodata 0x400-0x800, data (+bss) 0x800-0xC00
+    {
+        static uint8_t img[0xC00];
+        uint8_t id[32] = {0x89, 0x04, 0x84, 0x49, 0xBA, 0x23, 0x8C, 0x8C, 0xF5, 0x65, 0x51, 0x8B, 0x83, 0xBF, 0x02, 0xD3};
+        ModsImage mod = {"main", img, sizeof img, id, 0, 0x400, 0x400, 0x400, 0x800, 0x400};
+        const uint8_t ips[] = {'P', 'A', 'T', 'C', 'H', 0x00, 0x05, 0x10, 0x00, 0x04, 1, 2, 3, 4,
+                               0x00, 0x09, 0x00, 0x00, 0x00, 0x00, 0x03, 0xEE, 'E', 'O', 'F'};
+        put("mods/Mod A/exefs/89048449BA238C8CF565518B83BF02D300000000000000000000000000000000.ips", ips, sizeof ips);
+        puts_("mods/Mod A/exefs/main.npdm", "code");
+        const uint8_t ips32[] = {'I', 'P', 'S', '3', '2', 0x00, 0x00, 0x05, 0x10, 0x00, 0x01, 9,
+                                 0x00, 0x00, 0x00, 0x20, 0x00, 0x01, 7, 'E', 'E', 'O', 'F'};
+        put("mods/Mod B/exefs/89048449ba238c8cf565518b83bf02d3.ips", ips32, sizeof ips32);
+        puts_("mods/load_order.txt", "Mod A\nMod B\n");
+        CHECK(mods_patch_images(T, &mod, 1) == 2, "two patch files applied");
+        CHECK(img[0x410] == 9 && img[0x411] == 2 && img[0x413] == 4, "rodata bytes (B's one on top of A's)");
+        CHECK(img[0x800] == 0xEE && img[0x802] == 0xEE && img[0x803] == 0 && img[0x7FF] == 0, "the run in data");
+        CHECK(img[0x20] == 0 && img[0] == 0, "nothing written for the header record");
+
+        memset(img, 0, sizeof img);
+        const uint8_t code[] = {'P', 'A', 'T', 'C', 'H', 0x00, 0x05, 0x10, 0x00, 0x01, 5,
+                                0x00, 0x01, 0x10, 0x00, 0x04, 0x1F, 0x20, 0x03, 0xD5, 'E', 'O', 'F'};
+        put("mods/Mod A/exefs/89048449BA238C8CF565518B83BF02D300000000000000000000000000000000.ips", code, sizeof code);
+        put("mods/Mod B/exefs/89048449ba238c8cf565518b83bf02d3.ips", ips, sizeof ips - 4);
+        put("mods/Mod B/exefs/0102030405060708.ips", ips, sizeof ips);
+        CHECK(mods_patch_images(T, &mod, 1) == 0, "nothing applied");
+        uint8_t zero[sizeof img] = {0};
+        CHECK(!memcmp(img, zero, sizeof img), "module unchanged");
+
+        put("mods/Mod C/exefs/89048449BA238C8CF565518B83BF02D3.ips", ips, sizeof ips);
+        puts_("mods/load_order.txt", "Mod C\n");
+        CHECK(mods_patch_images(T, &mod, 1) == 1 && img[0x410] == 1, "exefs-only mod applied");
+        n = mods_romfs_stack(base, &dirs);
+        CHECK(n == 1, "exefs-only mod: nothing in the romfs stack (%d)", n);
+        ModInfo mc[8];
+        int nc = mods_scan(T, mc, 8), found = 0;
+        for (int i = 0; i < nc; i++)
+            if (!strcmp(mc[i].name, "Mod C")) found = mc[i].has_exefs && !mc[i].has_romfs && mc[i].place == 1;
+        CHECK(found, "exefs-only mod in the Mods tab's scan, on");
+    }
+
 #ifndef _WIN32
     char broken[1024];
     snprintf(broken, sizeof broken, "%s/mods/Mod A/romfs/broken-file", T);
