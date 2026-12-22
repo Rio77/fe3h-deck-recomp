@@ -758,6 +758,20 @@ static void backend_present_locked(NvnTexture *t) {
         // no GPU timer here (-1): dynamic resolution goes by the frame time
         OutScale os;
         output_scale(dw, dh, widescreen_allowed(), SDL_GetTicksNS() / 1e9, -1, &os);
+        // The new scale applies after this present. Report the actual current
+        // image independently so a rejected resize is visible in issue logs.
+        static uint32_t last_w, last_h;
+        static int last_mode = -1, last_fsr = -1;
+        static unsigned reports;
+        if (reports < 64 && (last_w != b->width || last_h != b->height ||
+                            last_mode != g_settings.res_mode || last_fsr != g_settings.fsr1_mode)) {
+            LOG("[resolution] mode=%d fsr=%d next=%.3fx%.3f guest=%ux%u present=%ux%u output=%.0fx%.0f scalable=%d native_storage=%d dock_targets=%d\n",
+                g_settings.res_mode, g_settings.fsr1_mode, os.sx, os.sy, t->width, t->height,
+                b->width, b->height, dw, dh, b->scalable, b->native_storage, getenv("FE3H_DOCK_TARGETS") != NULL);
+            last_w = b->width; last_h = b->height;
+            last_mode = g_settings.res_mode; last_fsr = g_settings.fsr1_mode;
+            ++reports;
+        }
         double sx = os.sx, sy = os.sy, vx = os.vx, vy = os.vy, vw = os.vw, vh = os.vh, shape = os.shape;
         // interiors / dungeons: their 16:9 centre, or the part inside a room wider than one screen
         extern void widescreen_present_crop(uint64_t, double, float *, double *, double *, double *, double *);

@@ -8,13 +8,19 @@ if [ "${FE3H_DECK_PROFILE:-1}" != 0 ]; then
         export FE3H_NATIVE_HALF="${FE3H_NATIVE_HALF:-1}"
         export FE3H_SPARSE_LOCAL="${FE3H_SPARSE_LOCAL:-1}"
         export FE3H_TIMED_SYNC="${FE3H_TIMED_SYNC:-1}"
-        export FE3H_DOCK_TARGETS="${FE3H_DOCK_TARGETS:-1}"
         export FE3H_COMPUTE_SCF="${FE3H_COMPUTE_SCF:-1}"
         export FE3H_LIGHTING_SCF="${FE3H_LIGHTING_SCF:-1}"
         export FE3H_EFFECT_SCALE_FIX="${FE3H_EFFECT_SCALE_FIX:-0}"
         export FE3H_LIMITER_MARGIN_US="${FE3H_LIMITER_MARGIN_US:-1000}"
         export FE3H_WARM_PROFILE="${FE3H_WARM_PROFILE:-1}"
     esac
+fi
+# Desktop Linux needs the same scalable render targets as Steam Deck.
+# The Vulkan backend tests presence, so an explicit 0 must unset the flag.
+if [ "${FE3H_DOCK_TARGETS:-1}" = 0 ]; then
+    unset FE3H_DOCK_TARGETS
+else
+    export FE3H_DOCK_TARGETS=1
 fi
 # Enable placed Vulkan guest heap on all Linux systems that support VK_EXT_map_memory_placed
 # (avoids costly AMD USERPTR/HMM walks on every submission; FE3H_MANAGED_HEAP=0 opts out).
