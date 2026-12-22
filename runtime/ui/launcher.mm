@@ -94,7 +94,7 @@ static void save_png(id<MTLTexture> tex, const char *path) {
 // it): beta_<n> until 1.0, then v<major>.<minor>.<patch>.
 #define LARECOMP_VERSION "beta_4"
 // This fork's own release version (the Makefile's release file names, the start screen's corner)
-#define FE3H_VERSION "1.0.0"
+#define FE3H_VERSION "1.0.1"
 extern "C" const char *launcher_version(void) { return FE3H_VERSION; }
 
 // ------------------------------------------------------------------ update check
