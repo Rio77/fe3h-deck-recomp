@@ -90,3 +90,8 @@ Open **Settings.desktop** in the installed folder (or **Settings** on the deskto
 This release selectively adds advisory SHA-256 checks for four small base-game files, Unicode name conversion and character limits, UTF-8-safe deletion, and Ctrl+A/C/X/V/Z editing shortcuts. Hash mismatches warn and allow continuing; existing structural errors remain errors. Checks apply before data mods are layered. This is not a full content verification of the game or DLC.
 
 The name entry supports Unicode code points without splitting multibyte text. Glyph availability depends on installed fonts; Korean fonts are loaded only when needed. The controller keyboard keeps its Latin layout. Linux clipboard work is performed on the UI thread without making the render thread wait. The current engine remains the optimized opt5 fork with these selected fixes; no upstream updater, menu resizing, dimming or temporal upscalers were added.
+
+
+### 1.0.2: desktop GPU performance
+
+`AppRun` now enables `FE3H_TIMED_SYNC`, `FE3H_LIGHTING_SCF`, `FE3H_COMPUTE_SCF`, `FE3H_SPARSE_LOCAL` and `FE3H_WARM_PROFILE` on every Linux system, not only on Steam Deck. Set any of them to `0` when running the AppImage directly to restore the previous desktop behavior. The first session rebuilds shaders, so brief stutter is expected once. `FE3H_NATIVE_HALF` stays Deck-only because of a known NVIDIA driver issue. These defaults have been measured on Steam Deck (RADV) only; NVIDIA and Intel GPUs have not been tested.
