@@ -6,15 +6,18 @@ if [ "${FE3H_DECK_PROFILE:-1}" != 0 ]; then
     case "$PRODUCT" in Jupiter|Galileo)
         export FE3H_HANDHELD="${FE3H_HANDHELD:-0}"
         export FE3H_NATIVE_HALF="${FE3H_NATIVE_HALF:-1}"
-        export FE3H_SPARSE_LOCAL="${FE3H_SPARSE_LOCAL:-1}"
-        export FE3H_TIMED_SYNC="${FE3H_TIMED_SYNC:-1}"
-        export FE3H_COMPUTE_SCF="${FE3H_COMPUTE_SCF:-1}"
-        export FE3H_LIGHTING_SCF="${FE3H_LIGHTING_SCF:-1}"
         export FE3H_EFFECT_SCALE_FIX="${FE3H_EFFECT_SCALE_FIX:-0}"
         export FE3H_LIMITER_MARGIN_US="${FE3H_LIMITER_MARGIN_US:-1000}"
-        export FE3H_WARM_PROFILE="${FE3H_WARM_PROFILE:-1}"
     esac
 fi
+# Every Linux GPU gets the fast shaders and real fence polling (#3). Without TIMED_SYNC a guest fence poll
+# blocks until the GPU is idle, so the CPU and GPU take turns. WARM_PROFILE keeps the prewarm lists apart.
+# The runtime tests some of these for presence, so an explicit 0 must unset the flag.
+for flag in FE3H_TIMED_SYNC FE3H_LIGHTING_SCF FE3H_COMPUTE_SCF FE3H_SPARSE_LOCAL FE3H_WARM_PROFILE; do
+    eval "value=\${$flag:-1}"
+    if [ "$value" = 0 ]; then unset "$flag"; else export "$flag=$value"; fi
+done
+unset flag value
 # Desktop Linux needs the same scalable render targets as Steam Deck.
 # The Vulkan backend tests presence, so an explicit 0 must unset the flag.
 if [ "${FE3H_DOCK_TARGETS:-1}" = 0 ]; then
