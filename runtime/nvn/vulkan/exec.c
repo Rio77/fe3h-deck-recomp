@@ -546,6 +546,9 @@ static void vk_work_push(const VkWorkItem *item) {
 
 void vk_async_drain(void) {
     if (vk_in_worker) return;
+    // The worker needs the backend lock to run what is queued: waiting for it while holding that lock deadlocks (a
+    // capture during present, with another guest thread queueing work). What this thread recorded is not in the queue.
+    if (backend_lock_depth > 0) return;
     pthread_once(&vk_work_once, vk_work_init);
     pthread_mutex_lock(&vk_work_mu);
     while (vk_work_count > 0 || vk_work_busy) pthread_cond_wait(&vk_work_idle_cv, &vk_work_mu);

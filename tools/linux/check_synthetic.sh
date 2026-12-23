@@ -10,6 +10,7 @@ export LD_LIBRARY_PATH="$PWD/$DEPS/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 python3 -m unittest discover -s tools/linux -p 'test_*.py' -v
 python3 tools/test_quick_taps_opt5.py
 python3 tools/test_fence_sequence.py
+python3 tools/test_async_drain.py
 python3 tools/test_pad.py
 clang -std=gnu11 -O1 -ffunction-sections -fdata-sections -Iruntime -Wl,--gc-sections \
     tools/test_settings_opt5.c runtime/settings.c -o "$TEST_TMP/settings"
