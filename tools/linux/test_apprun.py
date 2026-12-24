@@ -12,8 +12,8 @@ DECK_ONLY = ('FE3H_HANDHELD', 'FE3H_NATIVE_HALF', 'FE3H_EFFECT_SCALE_FIX', 'FE3H
 
 
 class AppRun(unittest.TestCase):
-    def launch(self, **overrides):
-        """The environment the game gets; FE3H_DECK_PROFILE=0 makes a Deck behave as a desktop."""
+    def launch(self, product='Desktop PC', **overrides):
+        """The environment the game gets on a machine with that DMI product name."""
         with tempfile.TemporaryDirectory(prefix='FE3H apprun ') as temporary:
             root = Path(temporary)
             (root / 'usr/bin').mkdir(parents=True)
@@ -21,8 +21,12 @@ class AppRun(unittest.TestCase):
             game = root / 'usr/bin/fe3hrecomp'
             game.write_text('#!/bin/sh\nexec env -0\n')
             game.chmod(0o755)
+            fake = root / 'fake'  # AppRun reads the product name with cat
+            fake.mkdir()
+            (fake / 'cat').write_text(f'#!/bin/sh\necho "{product}"\n')
+            (fake / 'cat').chmod(0o755)
             # A minimal environment: a failed assertion prints it, and CI logs are public.
-            env = {'PATH': os.environ['PATH'], 'LARECOMP_DATA_ROOT': str(root), 'FE3H_DECK_PROFILE': '0', **overrides}
+            env = {'PATH': f"{fake}:{os.environ['PATH']}", 'LARECOMP_DATA_ROOT': str(root), **overrides}
             out = subprocess.run(['sh', str(root / 'AppRun')], env=env, check=True, capture_output=True, timeout=20).stdout
         return dict(item.split('=', 1) for item in out.decode().split('\0') if item)
 
@@ -45,6 +49,22 @@ class AppRun(unittest.TestCase):
                 for other in FAST_DEFAULTS:
                     if other != name:
                         self.assertEqual(env.get(other), '1', other)
+
+    def test_deck_keeps_its_profile_and_pipeline_libraries(self):
+        for product in ('Jupiter', 'Galileo'):
+            with self.subTest(product):
+                env = self.launch(product)
+                self.assertNotIn('LARECOMP_VK_GPL', env)  # (the renderer's default: on)
+                for name in DECK_ONLY + FAST_DEFAULTS:
+                    self.assertIn(name, env)
+
+    def test_other_machines_run_without_pipeline_libraries(self):
+        self.assertEqual(self.launch().get('LARECOMP_VK_GPL'), '0')
+        self.assertEqual(self.launch('Jupiter', FE3H_DECK_PROFILE='0').get('LARECOMP_VK_GPL'), '0')
+
+    def test_pipeline_libraries_can_be_chosen_anywhere(self):
+        self.assertEqual(self.launch(LARECOMP_VK_GPL='1').get('LARECOMP_VK_GPL'), '1')
+        self.assertEqual(self.launch('Jupiter', LARECOMP_VK_GPL='0').get('LARECOMP_VK_GPL'), '0')
 
 
 if __name__ == '__main__':

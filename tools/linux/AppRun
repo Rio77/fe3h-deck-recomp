@@ -2,14 +2,19 @@
 # Keep resources beside the executable; game files stay in the user's data root.
 HERE=$(dirname "$(readlink -f "$0")")
 PRODUCT=$(cat /sys/class/dmi/id/product_name 2>/dev/null || true)
+DECK=0
 if [ "${FE3H_DECK_PROFILE:-1}" != 0 ]; then
     case "$PRODUCT" in Jupiter|Galileo)
+        DECK=1
         export FE3H_HANDHELD="${FE3H_HANDHELD:-0}"
         export FE3H_NATIVE_HALF="${FE3H_NATIVE_HALF:-1}"
         export FE3H_EFFECT_SCALE_FIX="${FE3H_EFFECT_SCALE_FIX:-0}"
         export FE3H_LIMITER_MARGIN_US="${FE3H_LIMITER_MARGIN_US:-1000}"
     esac
 fi
+# Vulkan pipeline libraries stay a Steam Deck default: on a Radeon 8060S they led to GPU faults and resets (#4).
+# LARECOMP_VK_GPL=1 turns them on elsewhere, =0 turns them off on a Deck.
+if [ "$DECK" = 0 ]; then export LARECOMP_VK_GPL="${LARECOMP_VK_GPL:-0}"; fi
 # Every Linux GPU gets the fast shaders and real fence polling (#3). Without TIMED_SYNC a guest fence poll
 # blocks until the GPU is idle, so the CPU and GPU take turns. WARM_PROFILE keeps the prewarm lists apart.
 # The runtime tests some of these for presence, so an explicit 0 must unset the flag.

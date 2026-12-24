@@ -143,7 +143,10 @@ void vk_device_fault_report(void) {
             (unsigned long long)vend[i].vendorFaultData);
 }
 
-// ---- pipeline cache file (cache/vk_pipelines.bin)
+// ---- pipeline cache file: one per device setup. A cache saved with pipeline libraries on made plain sessions draw black
+// and fault the GPU (upstream, RX 9070). Earlier releases saved vk_pipelines.bin with them on, so they keep that name.
+#define PCACHE_FILE (g_vk.gpl ? "cache/vk_pipelines.bin" : "cache/vk_pipelines-plain.bin")
+#define PCACHE_TMP (g_vk.gpl ? "cache/vk_pipelines.bin.tmp" : "cache/vk_pipelines-plain.bin.tmp")
 static size_t pcache_saved;
 static uint64_t pcache_generation, pcache_saved_generation;
 void vk_pipeline_cache_changed(void) {
@@ -423,10 +426,10 @@ static void create_device(void) {
                                   .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = g_vk.qfam};
     VK_CHECK(vkCreateCommandPool(g_vk.dev, &pi, NULL, &g_vk.pool));
 
-    // pipeline cache: cache/vk_pipelines.bin (written by vk_pipeline_cache_save)
+    // pipeline cache: PCACHE_FILE (written by vk_pipeline_cache_save)
     size_t sz = 0;
     void *data = NULL;
-    FILE *fp = fopen("cache/vk_pipelines.bin", "rb");
+    FILE *fp = fopen(PCACHE_FILE, "rb");
     if (fp) {
         fseek(fp, 0, SEEK_END);
         sz = (size_t)ftell(fp);
@@ -461,12 +464,12 @@ void vk_pipeline_cache_save(void) {
         void *data = malloc(sz);
         if (data && vkGetPipelineCacheData(g_vk.dev, g_vk.pcache, &sz, data) == VK_SUCCESS) {
             mkdir("cache", 0755);
-            FILE *f = fopen("cache/vk_pipelines.bin.tmp", "wb");
+            FILE *f = fopen(PCACHE_TMP, "wb");
             if (f) {
                 bool ok = fwrite(data, 1, sz, f) == sz;
                 ok = fclose(f) == 0 && ok;
                 if (ok) {  // (replaced in one step: no moment without a cache file)
-                    if (plat_replace_file("cache/vk_pipelines.bin.tmp", "cache/vk_pipelines.bin")) {
+                    if (plat_replace_file(PCACHE_TMP, PCACHE_FILE)) {
                         pcache_saved = sz;
                         pcache_saved_generation = generation;
                         LOG("[vk] pipeline cache: saved %zu bytes\n", sz);
