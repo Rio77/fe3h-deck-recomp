@@ -95,3 +95,8 @@ The name entry supports Unicode code points without splitting multibyte text. Gl
 ### 1.0.2: desktop GPU performance
 
 `AppRun` now enables `FE3H_TIMED_SYNC`, `FE3H_LIGHTING_SCF`, `FE3H_COMPUTE_SCF`, `FE3H_SPARSE_LOCAL` and `FE3H_WARM_PROFILE` on every Linux system, not only on Steam Deck. Set any of them to `0` when running the AppImage directly to restore the previous desktop behavior. The first session rebuilds shaders, so brief stutter is expected once. `FE3H_NATIVE_HALF` stays Deck-only because of a known NVIDIA driver issue. These defaults have been measured on Steam Deck (RADV) only; NVIDIA and Intel GPUs have not been tested.
+
+
+### 1.0.3: pipeline libraries only on Steam Deck
+
+Vulkan pipeline libraries caused GPU page faults and resets on a Radeon 8060S (RADV, Mesa 26.2.6); the same scene ran without crashes with them off (#4). `AppRun` now sets `LARECOMP_VK_GPL=0` unless the machine is a Steam Deck. Set `LARECOMP_VK_GPL=1` when running the AppImage directly to turn them back on. Without them, a shader can stutter more the first time it is used. Each mode has its own driver cache: `cache/vk_pipelines.bin` with pipeline libraries, `cache/vk_pipelines-plain.bin` without.
