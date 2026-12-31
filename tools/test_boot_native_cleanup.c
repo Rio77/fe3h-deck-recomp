@@ -41,6 +41,9 @@ int main(void) {
             uint32_t w,r;KEvent *event=kernel_create_event_pair(&w,&r);
             assert(event!=persistent && handle_get(w)==event && handle_get(r)==event);
             handle_close(w);handle_close(r);
+            uint32_t single = kernel_create_event_handle();
+            assert(handle_get(single) && handle_get(single) != persistent);
+            handle_close(single);
             Service *s=service_new("test-owned",handler,calloc(1,32));s->on_close=close_owned;
             session_new(s);session_new(s);
             if(i%2==0){service_release(s);service_release(s);}

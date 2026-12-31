@@ -243,9 +243,7 @@ Service *aoc_open_storage(uint64_t id) {
 
 // ------------------------------------------------------------------ aoc:u
 static uint32_t new_event(void) {
-    uint32_t w, r;
-    kernel_create_event_pair(&w, &r);
-    return r;
+    return kernel_create_event_handle();
 }
 
 // IPurchaseEventManager: no purchases happen here.

@@ -67,6 +67,7 @@ extern KThread *g_waitlist;
 KObject *handle_get(uint32_t h);
 uint32_t kernel_new_handle(KObject *o);
 void kernel_signal(KObject *o);  // caller holds g_klock
+uint32_t kernel_create_event_handle(void);
 KEvent *kernel_create_event_pair(uint32_t *writable, uint32_t *readable);
 // Shared with a process-lifetime host timer; intentionally survives guest reset.
 KEvent *kernel_create_persistent_event_pair(uint32_t *writable,uint32_t *readable);

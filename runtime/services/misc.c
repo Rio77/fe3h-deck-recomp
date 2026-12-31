@@ -10,9 +10,7 @@ static void ok_logger(Service *s, IpcReq *req, IpcResp *resp) {
 }
 
 static uint32_t new_event_handle(void) {
-    uint32_t w, r;
-    kernel_create_event_pair(&w, &r);
-    return r;
+    return kernel_create_event_handle();
 }
 
 // ------------------------------------------------------------------ pctl

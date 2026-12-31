@@ -32,9 +32,7 @@ static void am_init_once(void) {
 }
 
 static uint32_t new_event(void) {
-    uint32_t w, r;
-    kernel_create_event_pair(&w, &r);
-    return r;
+    return kernel_create_event_handle();
 }
 
 #define UNHANDLED(iface) LOG("[am] %s cmd %u (unhandled, ok)\n", iface, req->cmd)

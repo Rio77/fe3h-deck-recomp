@@ -1046,6 +1046,13 @@ void kernel_init(void) {
     }
 }
 
+// Stub services only hand out a readable handle. Retain reset ownership.
+uint32_t kernel_create_event_handle(void) {
+    KObject *ev = kernel_host_calloc(1, sizeof *ev);
+    ev->type = KOBJ_EVENT;
+    return kernel_new_handle(ev);
+}
+
 KEvent *kernel_create_event_pair(uint32_t *w, uint32_t *r) {
     KObject *ev = kernel_host_calloc(1, sizeof *ev);
     ev->type = KOBJ_EVENT;
