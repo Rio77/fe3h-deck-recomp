@@ -41,7 +41,10 @@ static int prof = -1;
 static uint64_t prof_exec, prof_draw, prof_sets, prof_vtx, prof_submit, prof_pre, prof_key, prof_dyn, prof_tex, prof_up, prof_gpu;
 static VkQueryPool prof_qp;
 static uint64_t cum_exec, cum_wait, cum_draws, cum_submits;  // (profiling) never reset: hitch log
-static uint32_t prof_end_line[4096];  // passes ended, by the exec.c line that ended them (0: submit / present)
+#ifdef FE3H_PROFILE_GCOPY
+static uint64_t gc_calls, gc_hits, gc_bytes;
+#endif
+static uint32_t prof_end_line[8192];  // passes ended, by the exec.c line that ended them (0: submit / present)
 uint64_t prof_views_created;  // textures.c vk_image_view cache misses
 uint64_t prof_up_ns = ~0ull;  // textures.c upload checks (~0: profiling off)
 #define PROF_T0() uint64_t prof_t0_ = prof ? SDL_GetTicksNS() : 0
@@ -686,7 +689,7 @@ VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout layout) {
                                             {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1024}, {VK_DESCRIPTOR_TYPE_SAMPLER, 1024},
                                             {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1024}};
             VkDescriptorPoolCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 8192,
-                                             .poolSizeCount = 5, .pPoolSizes = sizes};
+                                             .poolSizeCount = sizeof sizes / sizeof *sizes, .pPoolSizes = sizes};
             VK_CHECK(vkCreateDescriptorPool(g_vk.dev, &ci, NULL, &s->pools[s->npools++]));
         }
         VkDescriptorSetAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
@@ -825,10 +828,21 @@ static VkSpan guest_copy(uint64_t addr, uint64_t size) {
     }
     uint64_t seq = vk_pending_seq() + (gcopy_gen << 40), h = (addr * 0x9E3779B97F4A7C15ull) ^ (size * 0xC2B2AE3D27D4EB4Full);
     uint32_t slot = (uint32_t)(h ^ (h >> 32)) & (GCOPY_TAB - 1);
+    // Same list and submission: the original fast path ignores both hashes.
+    bool match = gcopy[slot].seq == seq && gcopy[slot].addr == addr && gcopy[slot].size == size;
+#ifdef FE3H_PROFILE_GCOPY
+    gc_calls++;
+#endif
+    if (match && gcopy[slot].list_gen == gcopy_list_gen) {
+#ifdef FE3H_PROFILE_GCOPY
+        gc_hits++;
+        gc_bytes += size;
+#endif
+        return gcopy[slot].span;
+    }
     uint64_t cur_h1 = hash_words(0xcbf29ce484222325ull, (const void *)(uintptr_t)addr, size);
     uint64_t cur_h2 = hash_words(0x9E3779B97F4A7C15ull, (const void *)(uintptr_t)addr, size);
-    if (gcopy[slot].seq == seq && gcopy[slot].addr == addr && gcopy[slot].size == size) {
-        if (gcopy[slot].list_gen == gcopy_list_gen) return gcopy[slot].span;
+    if (match) {
         if (cur_h1 == gcopy[slot].h1 && cur_h2 == gcopy[slot].h2) {
             gcopy[slot].list_gen = gcopy_list_gen;
             return gcopy[slot].span;
@@ -1184,8 +1198,13 @@ const char *renderer_stats(void) {
                  prof_tex_full_bytes / 1048576.0, (unsigned long long)prof_tex_dyn);
         n = strlen(stats_text);
         snprintf(stats_text + n, sizeof stats_text - n, " | pass ends:");
-        for (int l = 0; l < 4096; l++)
+        for (int l = 0; l < (int)(sizeof prof_end_line / sizeof *prof_end_line); l++)
             if (prof_end_line[l] > 20) { n = strlen(stats_text); snprintf(stats_text + n, sizeof stats_text - n, " %d:%u", l, prof_end_line[l]); }
+#ifdef FE3H_PROFILE_GCOPY
+        LOG("[gcopy] calls=%llu hits=%llu bytes=%llu\n", (unsigned long long)gc_calls,
+            (unsigned long long)gc_hits, (unsigned long long)gc_bytes);
+        gc_calls = gc_hits = gc_bytes = 0;
+#endif
         memset(prof_end_line, 0, sizeof prof_end_line);
         n = strlen(stats_text);
         snprintf(stats_text + n, sizeof stats_text - n, " | views created %llu | counters gpu %llu", (unsigned long long)prof_views_created,
@@ -1368,7 +1387,7 @@ void vk_end_pass(void) { vk_end_pass_at(0); }
 #define vk_end_pass() vk_end_pass_at(__LINE__)
 static void vk_end_pass_at(int line) {
     if (!in_pass) return;
-    if (prof && line < 4096) prof_end_line[line]++;
+    if (prof && (unsigned)line < sizeof prof_end_line / sizeof *prof_end_line) prof_end_line[line]++;
     vkCmdEndRendering(vk_cmd());
     in_pass = false;
     if (g_debug_frame && st.rt.ncolor && st.rt.color[0] && st.rt.color[0]->backend) {
@@ -3572,9 +3591,11 @@ static void gfast_prepare(VkCommandBuffer cb) {
         off += (len + 255) & ~255ull;
     }
     if (!m) return;
-    if (getenv("LARECOMP_LOG_GFAST")) {  // (debug) =<shader code address hex>: that shader's first tables
+    static uint64_t log_gfast = ~0ull;
+    if (log_gfast == ~0ull) { const char *e = getenv("LARECOMP_LOG_GFAST"); log_gfast = e ? strtoull(e, NULL, 16) : 0; }
+    if (log_gfast) {  // (debug) =<shader code address hex>: that shader's first tables
         static int nlog;
-        if (st.program->stages[5].code_addr == strtoull(getenv("LARECOMP_LOG_GFAST"), NULL, 16) && nlog++ < 40) {
+        if (st.program->stages[5].code_addr == log_gfast && nlog++ < 40) {
             LOG("[gfast] cs %llx: %d ranges, %llu KB:", (unsigned long long)st.program->stages[5].code_addr, m, (unsigned long long)(off >> 10));
             for (int i = 0; i < m; i++) LOG(" %llx+%llx", (unsigned long long)(r[i].lo + HEAP_BASE), (unsigned long long)(r[i].hi - r[i].lo));
             LOG("\n");
@@ -4033,9 +4054,6 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
     uint64_t val[MAX_BIND][3];
     int n = 0;
     int sg = stage == 1 ? 1 : 0;
-    float rs[66][4] = {{1, 1, 0, 0}};  // ([65]: mirror mode, renderer.m)
-    if (rscale_row0) memcpy(rs[0], rscale_row0, 16);
-    rs[65][0] = g_mirror_w;
     for (int i = 0; i < p->nbinds; i++) {
         VkBindingInfo *b = &p->binds[i];
         if (b->set != set) continue;
@@ -4090,6 +4108,9 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
         if (b->binding == GMAP_BUFFER_INDEX) {  // (compute) this dispatch's fast-copy table: gfast_prepare
             bi[n] = ubo_span(vk_transient_copy(gmap_tab, sizeof gmap_tab, 256), sizeof gmap_tab);
         } else if (b->binding == 18) {
+            float rs[66][4] = {{1, 1, 0, 0}};  // ([65]: mirror mode, renderer.m)
+            if (rscale_row0) memcpy(rs[0], rscale_row0, 16);
+            rs[65][0] = g_mirror_w;
             for (int t = 0; t < si->ntex && t < 64; t++) { rs[1 + t][0] = tex_sc[sg][t][0]; rs[1 + t][1] = tex_sc[sg][t][1]; }
             // .z = 1: a scaled texture with the render target's guest size and scale. Its texel fetches follow the
             // fragment inside the scaled block (translate.c rscf), so full-screen passes keep the internal resolution.
@@ -4131,25 +4152,32 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
                 if (bt->addr >= HEAP_BASE && bt->addr + bytes <= HEAP_BASE + gmem_size && gmem_buf) off = (uint32_t)(bt->addr - HEAP_BASE);
                 {   // LARECOMP_WATCH_BUFTEX=1 (debug): watch the first compute-bound buffer texture's page - who touches it
                     static bool armed;
+                    static int watch_env = -1;
+                    static const char *watch_addr;
+                    if (watch_env < 0) {
+                        watch_addr = getenv("LARECOMP_WATCH_ADDR");
+                        watch_env = (getenv("LARECOMP_WATCH_BUFTEX") || watch_addr) ? 1 : 0;
+                    }
                     // LARECOMP_WATCH_ADDR=<hex addr>,<hex size> instead: that range (armed at the same moment)
-                    if (!armed && stage == 5 && (getenv("LARECOMP_WATCH_BUFTEX") || getenv("LARECOMP_WATCH_ADDR")) &&
+                    if (!armed && stage == 5 && watch_env &&
                         renderer_present_count() >= 60) {
                         extern uint64_t g_watch_lo, g_watch_hi;
                         extern void watch_arm(void);
                         armed = true;
                         g_watch_lo = bt->addr;
                         g_watch_hi = bt->addr + bytes;
-                        const char *wa = getenv("LARECOMP_WATCH_ADDR");
-                        if (wa) {
+                        if (watch_addr) {
                             char *e;
-                            g_watch_lo = strtoull(wa, &e, 16);
+                            g_watch_lo = strtoull(watch_addr, &e, 16);
                             g_watch_hi = g_watch_lo + (*e == ',' ? strtoull(e + 1, NULL, 16) : 0x10);
                         }
                         LOG("[buftex] watching %llx..%llx\n", (unsigned long long)g_watch_lo, (unsigned long long)g_watch_hi);
                         watch_arm();
                     }
                 }
-                if (getenv("LARECOMP_LOG_BUFTEX")) {  // (debug) each buffer texture when bound, and 3 frames later
+                static int log_buftex = -1;
+                if (log_buftex < 0) log_buftex = getenv("LARECOMP_LOG_BUFTEX") != NULL;
+                if (log_buftex) {  // (debug) each buffer texture when bound, and 3 frames later
                     static struct { uint64_t addr, bytes, frame; int stage, slot; bool rescanned; } bl[64];
                     static int nbl;
                     uint64_t now = renderer_present_count();
@@ -4594,7 +4622,9 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
         if (skip == ~0ull) { const char *e = getenv("LARECOMP_SKIP_CS"); skip = e ? strtoull(e, NULL, 16) : 0; }
         if (skip && st.program->stages[5].code_addr == skip) SKIP(SK_CS_DEBUG, "%llx\n", (unsigned long long)skip);
     }
-    if (cp->si->uses_gmem && getenv("LARECOMP_LOG_CS_SBUF")) {  // (debug) the storage buffers bound to gmem dispatches
+    static int log_cs_sbuf = -1;
+    if (log_cs_sbuf < 0) log_cs_sbuf = getenv("LARECOMP_LOG_CS_SBUF") != NULL;
+    if (cp->si->uses_gmem && log_cs_sbuf) {  // (debug) the storage buffers bound to gmem dispatches
         static uint64_t seen_cs[16];
         static int seen_n[16];
         int k = 0;
@@ -6166,7 +6196,9 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_CLEAR_COLOR: {
             snap_reason = "clear-color"; snapshots_invalidate(NULL);
             int index = (int)r->x[0];
-            if (getenv("LARECOMP_LOG_CLEARS") && index < st.rt.ncolor && st.rt.color[index])
+            static int log_clears = -1;
+            if (log_clears < 0) log_clears = getenv("LARECOMP_LOG_CLEARS") != NULL;
+            if (log_clears && index < st.rt.ncolor && st.rt.color[index])
                 LOG("[cclear] frame %llu idx %d %ux%u f%#x mask %#x\n", (unsigned long long)renderer_present_count(), index,
                     st.rt.color[index]->width, st.rt.color[index]->height, st.rt.color[index]->format, (uint32_t)r->x[2]);
             if (ct_on() && index < st.rt.ncolor && st.rt.color[index])
