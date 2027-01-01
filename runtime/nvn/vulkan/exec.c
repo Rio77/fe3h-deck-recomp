@@ -2669,7 +2669,9 @@ static const char *warm_path(const char *name) {
         const char *on = getenv("FE3H_WARM_PROFILE");
         if (on && atoi(on)) {
             const char *keys[] = {"FE3H_NATIVE_HALF", "FE3H_SPARSE_LOCAL", "FE3H_COMPUTE_SCF", "FE3H_LIGHTING_SCF", "FE3H_BRANCHLESS_HALF", "LARECOMP_RSCF", "LARECOMP_EDGE_CLAMP", "LARECOMP_YDIR"};
-            uint64_t h = 0xcbf29ce484222325ull;
+            // Warm records reference translator-specific xlat hashes. Mixing old
+            // records makes workers rebuild pipelines the current game cannot use.
+            uint64_t h = hmix(0xcbf29ce484222325ull, TRANSLATOR_ID, sizeof(TRANSLATOR_ID));
             for (unsigned i=0;i<sizeof keys/sizeof keys[0];i++) {
                 const char *v=getenv(keys[i]); if (!v) v="(default)";
                 for (;*v;v++) h=(h^(unsigned char)*v)*0x100000001B3ull;
