@@ -105,6 +105,7 @@ typedef struct TexBackend {
     VkImageUsageFlags guest_usage;  // usage of the current guest image, including any allocation fallback
 } TexBackend;
 
+TexBackend *vk_tex_copy_dst(NvnTexture *t, const int32_t *overwrite);
 TexBackend *vk_tex(NvnTexture *t, bool for_render);  // backend image (uploads CPU contents unless for_render)
 TexBackend *vk_require_native_storage(NvnTexture *t);
 bool vk_effect_scale_fix(void);

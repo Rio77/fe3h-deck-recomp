@@ -815,8 +815,20 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
     }
 }
 
-TexBackend *vk_tex(NvnTexture *t, bool for_render) {
+// A single full color copy supersedes the initial guest upload. Keep pending
+// video, scaled targets, partial copies and every multi-subresource image on
+// the normal path. Never infer coverage from the guest dimensions alone.
+static bool replaces_image(const TexBackend *b, const int32_t *r) {
+    return r && !b->pending_rgba && !b->scalable && !b->astc_bw &&
+           b->aspect == VK_IMAGE_ASPECT_COLOR_BIT && b->base_type == VK_IMAGE_VIEW_TYPE_2D &&
+           b->levels == 1 && b->layers == 1 && b->depth == 1 && b->samples == 1 &&
+           !r[0] && !r[1] && !r[2] && r[3] > 0 && r[4] > 0 && r[5] == 1 &&
+           (uint32_t)r[3] == b->width && (uint32_t)r[4] == b->height;
+}
+
+static TexBackend *prepare_texture(NvnTexture *t, bool for_render, const int32_t *overwrite) {
     TexBackend *b = tex_backend(t);
+    if (replaces_image(b, overwrite)) for_render = true;
     if (b->pending_rgba) { upload_pending(b); vk_effect_written(t, 0); }
     if (for_render) b->gpu_owned = true;
     else if (!b->gpu_owned) {
@@ -825,6 +837,16 @@ TexBackend *vk_tex(NvnTexture *t, bool for_render) {
         upload_texture(t, b);
         if (prof_up_ns != ~0ull) prof_up_ns += SDL_GetTicksNS() - t0;
     }
+    return b;
+}
+
+TexBackend *vk_tex(NvnTexture *t, bool for_render) {
+    return prepare_texture(t, for_render, NULL);
+}
+
+TexBackend *vk_tex_copy_dst(NvnTexture *t, const int32_t *overwrite) {
+    TexBackend *b = prepare_texture(t, false, overwrite);
+    b->gpu_owned = true;
     return b;
 }
 

@@ -11,6 +11,7 @@ python3 -m unittest discover -s tools/linux -p 'test_*.py' -v
 python3 tools/test_quick_taps_opt5.py
 python3 tools/test_fence_sequence.py
 python3 tools/test_guest_copy.py
+python3 tools/test_vulkan_motion.py
 python3 tools/test_async_drain.py
 python3 tools/test_pad.py
 clang -std=gnu11 -O1 -Iruntime tools/test_sysdata_romfs.c runtime/romfs_build.c runtime/sha256.c -o "$TEST_TMP/sysdata"

@@ -2242,6 +2242,21 @@ static uint64_t hmix(uint64_t h, const void *p, size_t n) {
     return h;
 }
 
+// A switch back to a lighting or postprocess shader need not repeat 512
+// dependent multiplies. Validate every byte: guest code addresses are reused.
+static uint64_t fragment_fingerprint(uint64_t fs) {
+    typedef struct { uint64_t addr, hash; unsigned char bytes[512]; } Entry;
+    static Entry recent[64];  // render thread, like last_fs
+    Entry *e = &recent[((fs >> 8) ^ (fs >> 15)) & 63];
+    const void *src = (const void *)(uintptr_t)(fs + 0x30);
+    if (e->addr != fs || memcmp(src, e->bytes, sizeof e->bytes)) {
+        memcpy(e->bytes, src, sizeof e->bytes);
+        e->hash = hmix(1469598103934665603ull, e->bytes, sizeof e->bytes);
+        e->addr = fs;
+    }
+    return e->hash;
+}
+
 static VkPrimitiveTopology topo_class_base(uint8_t c) {
     return c == 0 ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST : c == 1 ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 }
@@ -4756,7 +4771,7 @@ static void draw_(CmdRec *r, bool indexed) {
         uint64_t fs = st.program->stages[1].code_addr;
         if (fs != last_fs) {
             last_fs = fs;
-            last_hash = fs ? hmix(1469598103934665603ull, (const void *)(uintptr_t)(fs + 0x30), 0x200) : 0;
+            last_hash = fs ? fragment_fingerprint(fs) : 0;
         }
         static uint64_t skip[16];
         static int nskip = -1;
@@ -5480,8 +5495,7 @@ static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
     uint64_t row, img;
     copy_region_dims(t, dst, &fi, rg, &level, &row, &img);
     if (!fi || !fi->bpb) return;
-    TexBackend *b = vk_tex(t, false);  // prior CPU contents uploaded first
-    renderer_mark_gpu_owned(t);
+    TexBackend *b = vk_tex_copy_dst(t, level == 0 ? rg : NULL);
     if (b->aspect == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) return;
     if (b->astc_bw) {  // (blocks would need the CPU decode: not seen in the game yet)
         static int nlog;
@@ -5496,13 +5510,18 @@ static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
     vk_full_barrier(cb);
     uint64_t out_row = (uint64_t)wb * out_bpb;
     VkSpan s = vk_transient(out_row * hb * nz, 16);
-    for (uint32_t z = 0; z < nz; z++)
-        for (uint32_t y = 0; y < hb; y++) {
-            const uint8_t *sr = (const uint8_t *)(uintptr_t)(src + (uint64_t)z * img + (uint64_t)y * row);
-            uint8_t *dr = (uint8_t *)s.ptr + ((uint64_t)z * hb + y) * out_row;
-            if (out_bpb == fi->bpb) memcpy(dr, sr, out_row);
-            else for (uint32_t x = 0; x < wb; x++) { memcpy(dr + x * 4, sr + x * 3, 3); dr[x * 4 + 3] = 255; }
-        }
+    // Padded rows, separated slices and RGB expansion require row-wise copies.
+    if (out_bpb == fi->bpb && row == out_row && (nz == 1 || img == out_row * hb)) {
+        memcpy(s.ptr, (const void *)(uintptr_t)src, out_row * hb * nz);
+    } else {
+        for (uint32_t z = 0; z < nz; z++)
+            for (uint32_t y = 0; y < hb; y++) {
+                const uint8_t *sr = (const uint8_t *)(uintptr_t)(src + (uint64_t)z * img + (uint64_t)y * row);
+                uint8_t *dr = (uint8_t *)s.ptr + ((uint64_t)z * hb + y) * out_row;
+                if (out_bpb == fi->bpb) memcpy(dr, sr, out_row);
+                else for (uint32_t x = 0; x < wb; x++) { memcpy(dr + x * 4, sr + x * 3, 3); dr[x * 4 + 3] = 255; }
+            }
+    }
     VkBufferImageCopy c = {.bufferOffset = s.off, .bufferRowLength = wb * fi->bw, .bufferImageHeight = hb * fi->bh,
                            .imageSubresource = {b->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : b->aspect,
                                                 (uint32_t)level, array ? (uint32_t)rg[2] : 0, array ? nz : 1},

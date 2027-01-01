@@ -2748,8 +2748,12 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
     static int annotate = -1;
     if (annotate < 0) annotate = getenv("LARECOMP_SAVE_MSL") != NULL;
     bool *st_loop = NULL;  // (LARECOMP_SHADER_STATS) per instruction: inside a backward BRA's range [target, pc]
-    if (c->glsl && (maxwell_stats_all || maxwell_stats_nonly)) {
-        info->scf_hash = scf_hash_of(blob, max_size, stage);
+    // Statistics and lighting selection need the same code fingerprint.
+    const bool stats_requested = c->glsl && (maxwell_stats_all || maxwell_stats_nonly);
+    const bool lighting_candidate = fe3h_lighting_scf && stage == STAGE_FRAGMENT && c->glsl && any_branch && !dbg;
+    uint64_t fhash = (stats_requested || lighting_candidate) ? scf_hash_of(blob, max_size, stage) : 0;
+    if (stats_requested) {
+        info->scf_hash = fhash;
         c->stats_on = maxwell_stats_all;
         for (int k = 0; k < maxwell_stats_nonly; k++) c->stats_on |= maxwell_stats_only[k] == info->scf_hash;
         if (c->stats_on) {
@@ -2770,13 +2774,13 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
             free(diff);
         }
     }
-    uint64_t fhash = (fe3h_lighting_scf && stage == STAGE_FRAGMENT) ? scf_hash_of(blob, max_size, stage) : 0;
-    bool lighting_scf = fhash == 0x3c6cdd99b3f79977ull ||
+    bool lighting_scf = lighting_candidate && (fhash == 0x3c6cdd99b3f79977ull ||
+                        fhash == 0xbb0d7676c3a9cd19ull ||
                         fhash == 0x4b68a2b8cf21d44dull ||
                         fhash == 0x6f61034ed0d2c1ddull ||
-                        fhash == 0xe205b94894daff2full;
+                        fhash == 0xe205b94894daff2full);
     if (((maxwell_scf && stage == STAGE_COMPUTE) || lighting_scf) && c->glsl && any_branch && !dbg) {
-        info->scf_hash = scf_hash_of(blob, max_size, stage);
+        info->scf_hash = (lighting_scf || stats_requested) ? fhash : scf_hash_of(blob, max_size, stage);
         bool want = lighting_scf || maxwell_scf_nonly == 0;
         for (int k = 0; k < maxwell_scf_nonly; k++) want |= maxwell_scf_only[k] == info->scf_hash;
         if (want && scf_translate(c, (const uint64_t *)code, end)) {
