@@ -1,3 +1,5 @@
+> **1.0.4-experimental.1** — Experimental Vulkan build. Use a separate folder and copies of saves. Battery savings have not been demonstrated. Stable release: [v1.0.3](https://github.com/Rio77/fe3h-deck-recomp/releases/tag/v1.0.3).
+
 # FE3H Deck Recomp - Installer
 
 Keep all files in this folder together. Open **Install.desktop** in SteamOS Desktop Mode and select your own FE3H 1.2.0 **exefs** and merged **romfs** folders. Extracted DLC is optional.
@@ -6,13 +8,13 @@ The installer uses the bundled AppImage to prepare and compile the game. Compila
 
 ## If the installer fails: use the AppImage directly
 
-Close the installer first, then launch **FE3H-Deck-Recomp-1.0.3-linux-x86_64.AppImage** directly in Desktop Mode.
+Close the installer first, then launch **FE3H-Deck-Recomp-1.0.4-experimental.1-linux-x86_64.AppImage** directly in Desktop Mode.
 
 If the game is not already detected, open **Settings > Game Files**, select the folder containing your own FE3H 1.2.0 `exefs` and merged `romfs`, and run **Set up game files**. Wait for copying and compilation to finish, then choose **Play**. Your input files still need to be complete and valid.
 
 If compilation had already finished before the installer reported an error, preserve the retained work folder and logs: the completed build may be recoverable without compiling it again.
 
-**Important:** with this direct method, the AppImage itself remains your executable. Keep it in a permanent location, such as `~/Games/FE3H-Deck-Recomp/`, and add it to Steam manually if desired. Do not delete it with the downloaded package. The managed desktop shortcut is created only when the installer completes successfully.
+**Important:** with this direct method, the AppImage itself remains your executable. Keep it in a permanent location, such as `~/Games/FE3H-Deck-Recomp-Experimental/`, and add it to Steam manually if desired. Do not delete it with the downloaded package. The managed desktop shortcut is created only when the installer completes successfully.
 
 ## Required Python modules
 
@@ -25,7 +27,7 @@ All four modules are required by this installer. Do not remove or rename them. `
 
 ## Installed files
 
-Graphical default: `~/Games/FE3H-Deck-Recomp`, or your selected folder. Command-line default without `--root`: `~/.local/share/fe3hrecomp`. It contains the prepared game, a copy of the AppImage, saves, configuration and installed launcher. After installation through Install.desktop completes successfully, this downloaded package may be removed. This does not apply to the direct-AppImage fallback: keep the AppImage you use to play. Do not remove the installed data folder.
+Graphical default: `~/Games/FE3H-Deck-Recomp-Experimental`, or your selected folder. Command-line default without `--root`: `~/.local/share/fe3hrecomp-experimental`. It contains the prepared game, a copy of the AppImage, saves, configuration and installed launcher. After installation through Install.desktop completes successfully, this downloaded package may be removed. This does not apply to the direct-AppImage fallback: keep the AppImage you use to play. Do not remove the installed data folder.
 
 This installer includes the fix for the false failure reported when closing the graphical importer after successful compilation. Existing saves and settings are preserved. There is no need to reinstall a successfully completed installation.
 
@@ -36,7 +38,7 @@ https://github.com/Rio77/fe3h-deck-recomp/releases
 
 No game files, DLC or cloud-save credentials are included.
 
-Graphical installation now offers `~/Games/FE3H-Deck-Recomp` or another exact destination folder. Existing installations are not moved. Command-line `--root` selects an exact destination; command-line defaults remain unchanged. Reuse the same destination to update an installation.
+Graphical installation now offers `~/Games/FE3H-Deck-Recomp-Experimental` or another exact destination folder. Existing installations are not moved. Command-line `--root` selects an exact destination; command-line defaults remain unchanged. Reuse the same destination to update an installation.
 
 
 ### 0.2.4: Settings launcher

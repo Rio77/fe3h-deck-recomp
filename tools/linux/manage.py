@@ -16,7 +16,7 @@ from game_files import validate_exefs, validate_romfs, validate_dlc, files_in, v
 from processes import stop_session
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_ROOT = Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share'))) / 'fe3hrecomp'
+DEFAULT_ROOT = Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share'))) / 'fe3hrecomp-experimental'
 
 
 def dialog(kind, text, *args):
@@ -38,11 +38,11 @@ def choose_destination(args):
         return args.root.expanduser()
     if (HERE / 'current.json').is_file():
         return HERE
-    if (Path.cwd() / 'current.json').is_file():
+    if args.command != 'install' and (Path.cwd() / 'current.json').is_file():
         return Path.cwd().resolve()
     if args.command != 'install' or args.headless:
         return DEFAULT_ROOT
-    recommended = Path.home() / 'Games/FE3H-Deck-Recomp'
+    recommended = Path.home() / 'Games/FE3H-Deck-Recomp-Experimental'
     code, _ = dialog('--yesnocancel', f'Install into:\n{recommended}',
                      '--yes-label', 'Use recommended folder', '--no-label', 'Choose another folder')
     if code == 0:
@@ -65,6 +65,10 @@ def validate_destination(path, command):
         raise InstallError('Choose a dedicated folder outside the downloaded installer.')
     if root.exists() and any(root.iterdir()):
         recognized = (root / 'current.json').is_file()
+        if recognized:
+            version = json.loads((root / 'current.json').read_text()).get('version', '')
+            if '-experimental.' not in version:
+                raise InstallError('Choose a separate experimental folder to preserve the stable installation.')
         if not recognized and (root / '.installer-work').is_dir():
             recognized = any(p.is_dir() and (p / '.owned').is_file() and (p / '.owned').read_text().strip() == p.name for p in (root / '.installer-work').iterdir())
         if not recognized and (root / 'extracted').is_dir():
@@ -184,17 +188,17 @@ def desktop_files(root, make_desktop=True):
         shutil.copy2(icon, temporary)
         os.replace(temporary, target_icon)
     quoted_settings = str(settings).replace('\\', '\\\\').replace('"', '\\"').replace('`', '\\`').replace('$', '\\$')
-    settings_entry = f'[Desktop Entry]\nType=Application\nName=Settings\nComment=Configure FE3H Deck Recomp and mods\nExec="{quoted_settings}"\nIcon={root / "icon.png"}\nTerminal=false\nCategories=Game;\n'
+    settings_entry = f'[Desktop Entry]\nType=Application\nName=FE3H Experimental Settings\nComment=Configure FE3H Deck Recomp and mods\nExec="{quoted_settings}"\nIcon={root / "icon.png"}\nTerminal=false\nCategories=Game;\n'
     (root / 'Settings.desktop').write_text(settings_entry, encoding='utf-8')
     (root / 'Settings.desktop').chmod(0o755)
     if not make_desktop:
         return
     desktop = subprocess.check_output(['xdg-user-dir', 'DESKTOP'], text=True).strip()
-    dest = Path(desktop) / 'FE3H-Deck-Recomp.desktop'
+    dest = Path(desktop) / 'FE3H-Deck-Recomp-Experimental.desktop'
     quoted = str(launcher).replace('\\', '\\\\').replace('"', '\\"').replace('`', '\\`').replace('$', '\\$')
-    dest.write_text(f'[Desktop Entry]\nType=Application\nName=FE3H Deck Recomp\nExec="{quoted}"\nIcon={root / "icon.png"}\nTerminal=false\nCategories=Game;\n', encoding='utf-8')
+    dest.write_text(f'[Desktop Entry]\nType=Application\nName=FE3H Deck Recomp Experimental\nExec="{quoted}"\nIcon={root / "icon.png"}\nTerminal=false\nCategories=Game;\n', encoding='utf-8')
     dest.chmod(0o755)
-    settings_dest = Path(desktop) / 'FE3H-Deck-Recomp-Settings.desktop'
+    settings_dest = Path(desktop) / 'FE3H-Deck-Recomp-Experimental-Settings.desktop'
     settings_dest.write_text(settings_entry, encoding='utf-8')
     settings_dest.chmod(0o755)
 

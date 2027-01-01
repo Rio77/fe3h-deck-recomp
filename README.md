@@ -1,3 +1,5 @@
+> **1.0.4-experimental.1** — Experimental Vulkan build. Use a separate folder and copies of saves. Battery savings have not been demonstrated. Stable release: [v1.0.3](https://github.com/Rio77/fe3h-deck-recomp/releases/tag/v1.0.3).
+
 <p align="center">
   <img src="docs/icon/icon_1024.png" alt="Logo" width="300">
 </p>
@@ -58,7 +60,7 @@ The static recompiler translates the original AArch64 code to C and compiles it 
 
 ## Status
 
-Current version: **1.0.3** fixes GPU crashes on some desktop Linux systems (#4) by turning Vulkan pipeline libraries off outside Steam Deck, where they stay on. Version 1.0.2 improved GPU performance on desktop Linux (#3): the structured shaders and non-blocking fence polling, previously enabled only on Steam Deck, are now the default everywhere. The first session rebuilds shaders. Version 1.0.1 fixed internal resolution scaling on desktop Linux. This release retains the 1.0.0 features (bilingual Garreg Mach & Four Houses F1 menu, AMD FSR 1 presets + RCAS Sharpening, zero-overhead Color & Image calibration, 30–120 FPS with guest limiter unlock, stabilized Detailed HUD, Amiibo HLE, Desktop/Game Mode PulseAudio fix, and latest upstream/Linux GPU fixes). Tested on a Steam Deck LCD in dock and handheld mode, retaining adjustable internal resolution, audio and movies. Linux x86-64 is the release target; other devices have not received the same validation. This repository does not distribute or maintain a Windows build.
+Stable base: **1.0.3** fixes GPU crashes on some desktop Linux systems (#4) by turning Vulkan pipeline libraries off outside Steam Deck, where they stay on. Version 1.0.2 improved GPU performance on desktop Linux (#3): the structured shaders and non-blocking fence polling, previously enabled only on Steam Deck, are now the default everywhere. The first session rebuilds shaders. Version 1.0.1 fixed internal resolution scaling on desktop Linux. This release retains the 1.0.0 features (bilingual Garreg Mach & Four Houses F1 menu, AMD FSR 1 presets + RCAS Sharpening, zero-overhead Color & Image calibration, 30–120 FPS with guest limiter unlock, stabilized Detailed HUD, Amiibo HLE, Desktop/Game Mode PulseAudio fix, and latest upstream/Linux GPU fixes). Tested on a Steam Deck LCD in dock and handheld mode, retaining adjustable internal resolution, audio and movies. Linux x86-64 is the release target; other devices have not received the same validation. This repository does not distribute or maintain a Windows build.
 
 New **1.0.0** highlights:
 - **Redesigned Garreg Mach & Four Houses F1 menu (EN/ES):** classical EB Garamond typography, compact anti-overlap layout, **5 live themes** (`Garreg Mach`, `Black Eagles`, `Blue Lions`, `Golden Deer`, `Ashen Wolves`), full English/Spanish localization (`Menu language`: `Auto` / `English` / `Español`) with stable tab/row IDs, UTF-8 accented uppercase, and clean per-tab description reset.
@@ -92,12 +94,12 @@ At `match`, paired monastery tests improved p99 frame time by **2.95%** and APU 
 
 The release provides one Steam Deck installation package, which already contains the AppImage. Download that installer to play. The project source ZIP/TAR.GZ and complete corresponding-source TAR.GZ are available separately for building and license compliance; they are not extra installation steps.
 
-1. Download `FE3H-Deck-Recomp-1.0.3-steamdeck.tar.gz` from [Releases](https://github.com/Rio77/fe3h-deck-recomp/releases/latest). Extract it into a writable folder in Desktop Mode.
+1. Download `FE3H-Deck-Recomp-1.0.4-experimental.1-steamdeck.tar.gz` from [Releases](https://github.com/Rio77/fe3h-deck-recomp/releases/tag/v1.0.4-experimental.1). Extract it into a writable folder in Desktop Mode.
 2. Keep the package together and open **Install.desktop**. Allow execution if KDE asks. Select your `exefs`, merged `romfs`, and optionally your DLC directory.
 3. Wait for local copying and compilation. In the full Deck import test this took about 43 minutes; other hardware and input/cache conditions vary. This is separate from normal game startup.
 4. Open **FE3H Deck Recomp** from the desktop. To play in Game Mode, add the installed **FE3H.sh** to Steam as a non-Steam game manually.
 
-Graphical installation recommends `~/Games/FE3H-Deck-Recomp` and allows another destination. The command-line default remains `~/.local/share/fe3hrecomp`; saves are in `save`. New Deck installations default to dock mode and `match`. Use **F1** or **Back + Start** for settings. The installer does not modify SteamOS or silently edit the Steam library.
+Graphical installation recommends `~/Games/FE3H-Deck-Recomp-Experimental` and allows another destination. The command-line default remains `~/.local/share/fe3hrecomp-experimental`; saves are in `save`. New Deck installations default to dock mode and `match`. Use **F1** or **Back + Start** for settings. The installer does not modify SteamOS or silently edit the Steam library.
 
 **Updating and recovery:** use the complete installer, not an upstream automatic updater or a blind overwrite. It prepares and verifies a separate installation, preserves saves/configuration and retains the previous extracted data. See [installation and recovery](docs/linux.md) for command-line options and `status` / `recover`.
 
@@ -146,7 +148,7 @@ Project code retains the upstream **[MIT License](LICENSE)**, including the copy
 
 The application icon was supplied by the maintainer for this distribution. It is not covered automatically by the code’s MIT license, which grants no rights to the depicted characters or emblems. The optional launcher background is generated locally from the user’s files.
 
-Graphical installation now offers `~/Games/FE3H-Deck-Recomp` or another exact destination folder. Existing installations are not moved. Command-line `--root` selects an exact destination; command-line defaults remain unchanged. Reuse the same destination to update an installation.
+Graphical installation now offers `~/Games/FE3H-Deck-Recomp-Experimental` or another exact destination folder. Existing installations are not moved. Command-line `--root` selects an exact destination; command-line defaults remain unchanged. Reuse the same destination to update an installation.
 
 
 ### 0.2.4: Settings launcher

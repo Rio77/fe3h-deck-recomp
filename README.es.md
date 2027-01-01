@@ -1,3 +1,5 @@
+> **1.0.4-experimental.1** — Versión experimental de Vulkan. Usa una carpeta independiente y copias de tus partidas. No se ha demostrado un ahorro de batería. Versión estable: [v1.0.3](https://github.com/Rio77/fe3h-deck-recomp/releases/tag/v1.0.3).
+
 # FE3H Deck Recomp
 
 [English](README.md) · [Instalación y recuperación](docs/linux.md) · [Validación](docs/validation.md)
@@ -47,7 +49,7 @@ El recompilador estático traduce el código AArch64 original a C y lo compila l
 
 ## Estado
 
-Versión actual: **1.0.3**. Corrige cierres por fallos de GPU en algunos equipos Linux de escritorio (#4): desactiva las pipeline libraries de Vulkan fuera de Steam Deck, donde siguen activas. La 1.0.2 mejoró el rendimiento de GPU en Linux de escritorio (#3): los shaders estructurados y la consulta de sincronización sin bloqueo, antes exclusivos de Steam Deck, ahora se activan en todos los equipos. La primera sesión recompila shaders. La 1.0.1 corrigió el escalado de resolución interna en escritorio. Conserva las funciones de la 1.0.0 (menú F1 bilingüe de Garreg Mach y las Cuatro Casas, presets AMD FSR 1 + nitidez RCAS, calibración de Color e Imagen sin coste extra, límites de 30–120 FPS con desbloqueo del limitador del juego, HUD detallado estabilizado, soporte Amiibo, PulseAudio automático en escritorio/Game Mode y últimas correcciones de upstream y GPU Linux). Probada en Steam Deck LCD en modo dock y portátil, conservando resoluciones internas ajustables, audio y cinemáticas. El destino publicado es Linux x86-64; otros dispositivos no recibieron la misma validación. Este repositorio no distribuye ni mantiene una compilación Windows.
+Base estable: **1.0.3**. Corrige cierres por fallos de GPU en algunos equipos Linux de escritorio (#4): desactiva las pipeline libraries de Vulkan fuera de Steam Deck, donde siguen activas. La 1.0.2 mejoró el rendimiento de GPU en Linux de escritorio (#3): los shaders estructurados y la consulta de sincronización sin bloqueo, antes exclusivos de Steam Deck, ahora se activan en todos los equipos. La primera sesión recompila shaders. La 1.0.1 corrigió el escalado de resolución interna en escritorio. Conserva las funciones de la 1.0.0 (menú F1 bilingüe de Garreg Mach y las Cuatro Casas, presets AMD FSR 1 + nitidez RCAS, calibración de Color e Imagen sin coste extra, límites de 30–120 FPS con desbloqueo del limitador del juego, HUD detallado estabilizado, soporte Amiibo, PulseAudio automático en escritorio/Game Mode y últimas correcciones de upstream y GPU Linux). Probada en Steam Deck LCD en modo dock y portátil, conservando resoluciones internas ajustables, audio y cinemáticas. El destino publicado es Linux x86-64; otros dispositivos no recibieron la misma validación. Este repositorio no distribuye ni mantiene una compilación Windows.
 
 Novedades destacadas de la **1.0.0**:
 - **Menú F1 rediseñado (Garreg Mach y las Cuatro Casas, EN/ES):** tipografía clásica EB Garamond, diseño compacto sin solapamientos, **5 temas dinámicos** (`Garreg Mach`, `Águilas Negras`, `Leones Azules`, `Ciervos Dorados`, `Lobos Plateados`), interfaz completa en inglés y español (`Idioma del menú`: `Auto` / `English` / `Español`) con IDs estables al cambiar idioma, mayúsculas UTF-8 con tildes/`ñ` y reinicio limpio del panel de descripción al cambiar pestaña.
@@ -81,12 +83,12 @@ En `match`, las comparaciones del monasterio mejoraron el p99 del tiempo de foto
 
 La release ofrece un paquete de instalación para Steam Deck que ya contiene la AppImage. Descargá ese instalador para jugar. El código del proyecto en ZIP/TAR.GZ y las fuentes correspondientes completas en TAR.GZ están disponibles por separado para compilar y cumplir las licencias; no son pasos adicionales de instalación.
 
-1. Descargá `FE3H-Deck-Recomp-1.0.3-steamdeck.tar.gz` desde [Releases](https://github.com/Rio77/fe3h-deck-recomp/releases/latest). Extraelo en una carpeta escribible desde el modo escritorio.
+1. Descargá `FE3H-Deck-Recomp-1.0.4-experimental.1-steamdeck.tar.gz` desde [Releases](https://github.com/Rio77/fe3h-deck-recomp/releases/tag/v1.0.4-experimental.1). Extraelo en una carpeta escribible desde el modo escritorio.
 2. Conservá todos sus archivos juntos y abrí **Install.desktop**. Permití la ejecución si KDE lo solicita. Seleccioná tus `exefs`, `romfs` y, opcionalmente, la carpeta de DLC.
 3. Esperá a que termine la copia y compilación local. La importación completa probada en la Deck tardó unos 43 minutos; puede variar según hardware, archivos y caché. No es el tiempo habitual de arranque del juego.
 4. Abrí **FE3H Deck Recomp** desde el escritorio. Para usar el modo Juego, agregá manualmente el **FE3H.sh** instalado a Steam como juego externo.
 
-El instalador gráfico recomienda `~/Games/FE3H-Deck-Recomp` y permite otro destino. En consola, sin `--root`, se mantiene `~/.local/share/fe3hrecomp`; los guardados están en `save`. Las instalaciones nuevas en Deck usan modo dock y `match`. Abrí ajustes con **F1** o **Back + Start**. El instalador no modifica SteamOS ni añade juegos a Steam sin intervención.
+El instalador gráfico recomienda `~/Games/FE3H-Deck-Recomp-Experimental` y permite otro destino. En consola, sin `--root`, se mantiene `~/.local/share/fe3hrecomp-experimental`; los guardados están en `save`. Las instalaciones nuevas en Deck usan modo dock y `match`. Abrí ajustes con **F1** o **Back + Start**. El instalador no modifica SteamOS ni añade juegos a Steam sin intervención.
 
 **Actualización y recuperación:** utilizá el instalador completo, no el actualizador automático de upstream ni una sobrescritura directa. Prepara y verifica una instalación separada, conserva partidas/configuración y retiene los datos extraídos anteriores. Consultá [instalación y recuperación](docs/linux.md) para las opciones de consola y `status` / `recover`.
 
@@ -135,7 +137,7 @@ El código conserva la **[licencia MIT](LICENSE)** original y los avisos de copy
 
 El mantenedor proporcionó el icono para esta distribución. La licencia MIT del código no cubre automáticamente la imagen ni concede derechos sobre sus personajes o emblemas. El fondo opcional del lanzador se genera localmente desde los archivos del usuario.
 
-El instalador permite elegir el destino y recomienda `~/Games/FE3H-Deck-Recomp`. No mueve instalaciones existentes. Para actualizar, seleccioná su misma carpeta. La opción de consola `--root` conserva su significado.
+El instalador permite elegir el destino y recomienda `~/Games/FE3H-Deck-Recomp-Experimental`. No mueve instalaciones existentes. Para actualizar, seleccioná su misma carpeta. La opción de consola `--root` conserva su significado.
 
 
 ### 0.2.4: acceso Settings

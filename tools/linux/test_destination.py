@@ -26,3 +26,11 @@ class Destinations(unittest.TestCase):
    with self.assertRaises(InstallError):manage.validate_destination(target,'install')
    alias=root/'alias';alias.symlink_to(target)
    with self.assertRaises(InstallError):manage.validate_destination(alias,'install')
+ def test_experimental_install_preserves_stable(self):
+  with tempfile.TemporaryDirectory() as t:
+   root=Path(t)
+   state=root/'current.json'
+   state.write_text('{"version":"1.0.3"}')
+   with self.assertRaises(InstallError):manage.validate_destination(root,'install')
+   state.write_text('{"version":"1.0.4-experimental.1"}')
+   self.assertEqual(manage.validate_destination(root,'install'),root)
